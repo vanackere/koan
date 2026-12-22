@@ -9,7 +9,10 @@ use std::thread;
 use parking_lot::Mutex;
 use url::Url;
 
-use super::description::{AV_TRANSPORT, CONNECTION_MANAGER, RENDERING_CONTROL, Renderer, Service};
+use super::description::{
+    AV_TRANSPORT, CONNECTION_MANAGER, GROUP_RENDERING_CONTROL, RENDERING_CONTROL, Renderer,
+    Service, ZONE_GROUP_TOPOLOGY,
+};
 use super::serve::read_request;
 use super::xml;
 
@@ -50,6 +53,9 @@ pub struct FakeRenderer {
     /// Switched off: the port is closed, so nothing connects.
     off: std::sync::atomic::AtomicBool,
     stale_uri: Mutex<Option<String>>,
+    /// The Sonos player it stands in for, and its `ZoneGroupState`.
+    player: Mutex<String>,
+    groups: Mutex<String>,
 }
 
 impl FakeRenderer {
@@ -72,6 +78,8 @@ impl FakeRenderer {
             cut_off: Default::default(),
             off: Default::default(),
             stale_uri: Default::default(),
+            player: Default::default(),
+            groups: Default::default(),
         });
         let serving = fake.clone();
         thread::spawn(move || {
@@ -109,7 +117,51 @@ impl FakeRenderer {
             connection_manager: Some(service(CONNECTION_MANAGER, "cm")),
             gapless: self.gapless,
             openhome: false,
+            sonos: None,
         }
+    }
+
+    /// Return the fake as Sonos player `player` with groups from `set_groups`.
+    pub fn sonos(&self, player: &str, s2: bool) -> Renderer {
+        let service = |kind: &str, name: &str| Service {
+            service_type: kind.to_string(),
+            control: self.url(&format!("/{name}/control")),
+            events: self.url(&format!("/{name}/event")),
+            scpd: self.url(&format!("/{name}/scpd")),
+        };
+        *self.player.lock() = player.to_string();
+        Renderer {
+            udn: format!("uuid:{player}_MR"),
+            name: player.to_string(),
+            sonos: Some(super::sonos::Sonos {
+                player: player.to_string(),
+                topology: service(ZONE_GROUP_TOPOLOGY, "zgt"),
+                group_volume: Some(service(GROUP_RENDERING_CONTROL, "grc")),
+                s2,
+            }),
+            ..self.renderer()
+        }
+    }
+
+    pub fn set_groups(&self, state: &str) {
+        *self.groups.lock() = state.to_string();
+    }
+
+    /// Describe the fake Sonos player with the service paths from `sonos`.
+    fn sonos_description(&self) -> String {
+        let service = |kind: &str, name: &str| {
+            format!(
+                "<service><serviceType>{kind}</serviceType><controlURL>/{name}/control</controlURL><eventSubURL>/{name}/event</eventSubURL><SCPDURL>/{name}/scpd</SCPDURL></service>"
+            )
+        };
+        let player = self.player.lock().clone();
+        format!(
+            "<root><device><deviceType>urn:schemas-upnp-org:device:ZonePlayer:1</deviceType><swGen>2</swGen><UDN>uuid:{player}</UDN><roomName>{player}</roomName><serviceList>{}</serviceList><deviceList><device><UDN>uuid:{player}_MR</UDN><serviceList>{}{}{}</serviceList></device></deviceList></device></root>",
+            service(ZONE_GROUP_TOPOLOGY, "zgt"),
+            service(AV_TRANSPORT, "avt"),
+            service(RENDERING_CONTROL, "rc"),
+            service(GROUP_RENDERING_CONTROL, "grc"),
+        )
     }
 
     pub fn actions(&self) -> Vec<String> {
@@ -168,6 +220,14 @@ impl FakeRenderer {
         thread::sleep(std::time::Duration::from_millis(50));
     }
 
+    /// Simulate an external group volume change.
+    pub fn group_volume_moved(&self, volume: u8) {
+        self.state.lock().volume = volume;
+        self.send(&format!(
+            "<e:property><GroupVolume>{volume}</GroupVolume></e:property>"
+        ));
+    }
+
     pub fn set_position(&self, ms: u64) {
         self.state.lock().position_ms = ms;
     }
@@ -184,12 +244,19 @@ impl FakeRenderer {
     }
 
     fn notify(&self, event: &str) {
+        self.send(&format!(
+            "<e:property><LastChange>{}</LastChange></e:property>",
+            xml::escape(event)
+        ));
+    }
+
+    /// Send a property set to whoever subscribed.
+    fn send(&self, properties: &str) {
         if !self.events || self.cut_off.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let body = format!(
-            "<?xml version=\"1.0\"?><e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\"><e:property><LastChange>{}</LastChange></e:property></e:propertyset>",
-            xml::escape(event)
+            "<?xml version=\"1.0\"?><e:propertyset xmlns:e=\"urn:schemas-upnp-org:event-1-0\">{properties}</e:propertyset>"
         );
         let callbacks = self.state.lock().callbacks.clone();
         for callback in callbacks {
@@ -287,6 +354,14 @@ impl FakeRenderer {
                     reply.len()
                 );
             }
+            "GET" if req.path == "/desc.xml" => {
+                let body = self.sonos_description();
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
             _ => {
                 let _ = write!(
                     stream,
@@ -374,7 +449,11 @@ impl FakeRenderer {
                 ("RelTime".into(), super::soap::format_time(s.position_ms)),
             ],
             "GetVolume" => vec![("CurrentVolume".into(), s.volume.to_string())],
-            "SetVolume" => {
+            "GetZoneGroupState" => {
+                vec![("ZoneGroupState".into(), self.groups.lock().clone())]
+            }
+            "GetGroupVolume" => vec![("CurrentVolume".into(), s.volume.to_string())],
+            "SetVolume" | "SetGroupVolume" => {
                 s.volume = get("DesiredVolume").parse().unwrap_or(0);
                 vec![]
             }

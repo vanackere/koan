@@ -8,6 +8,7 @@
 //!
 //! Hand-rolled on std threads and the blocking reqwest koan already uses:
 //! eight AVTransport actions, two RenderingControl ones, SSDP and GENA.
+//! Sonos players are renderers too, with groups of their own (`sonos`).
 
 pub mod description;
 pub mod didl;
@@ -15,6 +16,7 @@ pub mod discovery;
 pub mod serve;
 pub mod session;
 pub mod soap;
+pub mod sonos;
 pub mod stream;
 mod xml;
 
@@ -102,7 +104,7 @@ pub fn connect(
 ) -> Result<(), String> {
     let renderer = discovery::find(udn)
         .ok_or_else(|| "That renderer is no longer on the network.".to_string())?;
-    let connection = open(renderer, player)?;
+    let connection = open(sonos::resolve(renderer)?, player)?;
     if CHOICE.load(std::sync::atomic::Ordering::Acquire) != choice {
         log::info!(
             "upnp: {} opened after a later choice of output; not used",
@@ -159,6 +161,9 @@ fn resume_onto(
         log::info!("upnp: {udn}, used last time, is not on the network; playing here");
         return None;
     };
+    let renderer = sonos::resolve(renderer)
+        .inspect_err(|e| log::info!("upnp: could not go back to {udn}: {e}"))
+        .ok()?;
     if CHOICE.load(std::sync::atomic::Ordering::Acquire) != choice {
         return None;
     }
