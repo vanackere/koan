@@ -8,6 +8,7 @@ use std::time::Instant;
 use koan_kit::app::*;
 use koan_runtime::{DspOverview, NowPlaying, OutputChoice, RepeatMode, SleepTimer, StreamFormat};
 
+use crate::components::sheet as ask;
 use crate::components::{
     Badge, BarControl, Button, Cover, CoverArt, Glide, Level, Menu as ThemeMenu, MenuEntry,
     MenuSlot, Slider, TransportMetrics,
@@ -664,7 +665,7 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
         let problem = view.problem.as_ref().filter(|_| chosen && here);
         let detail = match (problem, busy) {
             (Some(problem), _) => problem.clone(),
-            (None, true) => "in use by something else; picking it takes over".to_owned(),
+            (None, true) => "in use by something else".to_owned(),
             (None, false) => {
                 // Its EQ first, as under a device: a long make and model is
                 // cut short.
@@ -677,19 +678,27 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
             }
         };
         let shaped = renderer.preset.is_some() || renderer.unsaved;
-        menu = menu.item(choice(
-            eq(
-                MenuEntry::data(renderer.name.clone())
-                    .icon(Icon::Speaker)
-                    .reach(Icon::Wifi)
-                    .rich(detail)
-                    .warns(problem.is_some() || busy),
-                renderer.id.clone(),
-                shaped,
-            ),
-            chosen,
-            id,
-        ));
+        let entry = eq(
+            MenuEntry::data(renderer.name.clone())
+                .icon(Icon::Speaker)
+                .reach(Icon::Wifi)
+                .rich(detail)
+                .warns(problem.is_some() || busy),
+            renderer.id.clone(),
+            shaped,
+        );
+        menu = menu.item(if busy {
+            let name = renderer.name.clone();
+            entry.on_click(move |_, window, cx| {
+                let choice = id.clone();
+                take_over(&name, "play here", window, cx, move |cx| {
+                    let choice = choice.clone();
+                    command(cx, "select output", move |e| e.select_output(choice));
+                });
+            })
+        } else {
+            choice(entry, chosen, id)
+        });
         if chosen {
             playing = Some(renderer.name.clone());
             group = Some(renderer).filter(|r| !r.rooms.is_empty());
@@ -736,9 +745,35 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
     menu
 }
 
+/// Asks before `run` interrupts what the speaker `name` is playing for
+/// something else.
+fn take_over(
+    name: &str,
+    verb: &'static str,
+    window: &mut Window,
+    cx: &mut App,
+    run: impl Fn(&mut App) + 'static,
+) {
+    ask::confirm(
+        ask::Confirm {
+            title: format!("take over {name}?").into(),
+            verb: verb.into(),
+            destructive: false,
+            lines: vec![
+                format!("{name} is in use by something else. This stops what it is playing.")
+                    .into(),
+            ],
+            note: None,
+        },
+        window,
+        cx,
+        run,
+    );
+}
+
 /// List Sonos rooms under the active group and tick its members. Clicking a
-/// room adds or removes it. For other groups, a takeover warning takes
-/// precedence over the group name.
+/// room adds or removes it, once confirmed if it is in use. That warning
+/// takes precedence over the name of another group.
 fn rooms_menu(
     menu: ThemeMenu,
     group: &koan_runtime::OutputInfo,
@@ -755,29 +790,35 @@ fn rooms_menu(
         let detail = if here {
             "playing here".to_owned()
         } else if of.busy {
-            "in use by something else; adding it takes over".to_owned()
+            "in use by something else".to_owned()
         } else if of.rooms.len() > 1 {
             format!("grouped as {}", of.name)
         } else {
             "not playing here".to_owned()
         };
         let (output, id) = (group.id.clone(), room.id.clone());
-        menu = menu.item(
-            MenuEntry::data(room.name.clone())
-                .icon(Icon::Speaker)
-                .rich(detail)
-                .warns(!here && of.busy)
-                .checked(here)
-                // The only room of a group cannot leave it.
-                .disabled(here && group.rooms.len() == 1)
-                .stays_open()
-                .on_click(move |_, _, cx| {
-                    let (output, id) = (output.clone(), id.clone());
-                    command(cx, "group speakers", move |e| {
-                        e.group_room(output, id, !here)
-                    });
-                }),
-        );
+        let regroup = move |cx: &mut App| {
+            let (output, id) = (output.clone(), id.clone());
+            command(cx, "group speakers", move |e| {
+                e.group_room(output, id, !here)
+            });
+        };
+        let busy = !here && of.busy;
+        let entry = MenuEntry::data(room.name.clone())
+            .icon(Icon::Speaker)
+            .rich(detail)
+            .warns(busy)
+            .checked(here)
+            // The only room of a group cannot leave it.
+            .disabled(here && group.rooms.len() == 1);
+        menu = menu.item(if busy {
+            let name = room.name.clone();
+            entry.on_click(move |_, window, cx| {
+                take_over(&name, "add", window, cx, regroup.clone());
+            })
+        } else {
+            entry.stays_open().on_click(move |_, _, cx| regroup(cx))
+        });
     }
     menu
 }

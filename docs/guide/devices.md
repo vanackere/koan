@@ -310,7 +310,9 @@ has processed instead, ReplayGain included; see
   Stopping there mid-track pauses kōan at that point, and play loads the track
   again from where it stopped.
 - **In use by something else**: a renderer already playing for another app is
-  marked as such. Picking it takes it over.
+  marked as such. The desktop app asks before taking it over; Android and the
+  terminal UI take it over at once. A paused Sonos speaker is not marked,
+  since it stays paused on its last queue indefinitely.
 - **The progress bar follows the renderer**, which reports its position in
   whole seconds: kōan keeps its own count between readings and corrects it when
   the renderer says otherwise. The bar waits at the start of a track until the
