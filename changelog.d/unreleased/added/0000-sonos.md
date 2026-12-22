@@ -1,0 +1,1 @@
+- **Play to Sonos speakers.** Output lists each group once by room name. kōan plays your original files, controls the whole group's volume and tells you why it skips files Sonos cannot play, such as those above 48 kHz.
