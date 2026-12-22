@@ -27,6 +27,7 @@ use super::description::{Renderer, Service};
 use super::serve::{Listener, Served};
 use super::soap::{self, SoapError, arg};
 use super::{didl, sonos, xml};
+use crate::remote::media::{self, Address, Addresses};
 
 const SUBSCRIPTION_SECONDS: u64 = 1800;
 /// How long the initial event may take before the renderer is taken to send
@@ -73,6 +74,8 @@ pub struct Snapshot {
 pub enum Event {
     Snapshot(Snapshot),
     Volume(u8),
+    /// A track URL lookup finished, with or without an offer.
+    Addressed,
     /// The renderer stopped answering, or said goodbye on the network. A
     /// reason to check `Session::is_lost`, which says which renderer.
     Gone,
@@ -120,6 +123,12 @@ pub struct Session {
     /// `http://ip:port`, as the renderer reaches the listener.
     base: String,
     sink: Vec<Option<String>>,
+    /// Server URL requests and replies.
+    addresses: Addresses,
+    /// Server URLs the renderer may still play.
+    at_server: Mutex<Vec<String>>,
+    /// A server playback failure switches the session to local files.
+    server_failed: AtomicBool,
     stop: Sender<()>,
     gone: u64,
 }
@@ -249,6 +258,7 @@ impl Session {
             volume.store(u16::from(v), Ordering::Release);
         }
 
+        let addresses = ask_through(Arc::new(media::Server), &shared, listener.port());
         let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(1);
         spawn_watcher(shared.clone(), look_rx, seen, on_event, stop_rx.clone());
         spawn_renewer(shared.clone(), stop_rx);
@@ -258,6 +268,9 @@ impl Session {
             listener,
             base,
             sink,
+            addresses,
+            at_server: Mutex::new(Vec::new()),
+            server_failed: AtomicBool::new(false),
             stop: stop_tx,
             gone,
         })
@@ -290,6 +303,77 @@ impl Session {
             .sonos
             .as_ref()?
             .refuses(extension, rate, channels, bits)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_source(&mut self, source: Arc<dyn media::Source>) {
+        self.addresses = ask_through(source, &self.shared, self.listener.port());
+    }
+
+    /// Return the token, track URL and cover URL for `track` as `serve` does.
+    /// Prefer the server for Sonos and fall back to the local file at `path`.
+    /// A pending lookup returns `None`, so retry on `Event::Addressed`.
+    ///
+    /// Sonos speakers often use a separate network that allows outbound
+    /// connections but blocks access to this device. Other renderers share
+    /// this device's network, making it the nearer source.
+    pub fn serve_track(
+        &self,
+        track: Option<i64>,
+        path: &std::path::Path,
+        mime: &str,
+        extension: &str,
+    ) -> Option<(String, String, String)> {
+        let address = track
+            .filter(|_| {
+                self.shared.renderer.sonos.is_some() && !self.server_failed.load(Ordering::Acquire)
+            })
+            .map_or(Address::Here, |track| self.addresses.get(track));
+        match address {
+            Address::Pending => None,
+            Address::There(offer) if offer.mime == mime => {
+                self.at_server.lock().push(offer.url.clone());
+                Some((offer.url.clone(), offer.url, offer.cover))
+            }
+            // A different MIME type may mean a different file.
+            Address::There(offer) => {
+                self.addresses.end(offer.url);
+                Some(self.serve(path, mime, extension))
+            }
+            Address::Here => Some(self.serve(path, mime, extension)),
+        }
+    }
+
+    /// Whether `token` is a server URL this session holds.
+    pub fn is_at_server(&self, token: &str) -> bool {
+        self.at_server.lock().iter().any(|url| url == token)
+    }
+
+    /// Whether this session holds any server URLs.
+    pub fn was_sent_to_server(&self) -> bool {
+        !self.at_server.lock().is_empty()
+    }
+
+    /// Serve local files for the rest of the session after the renderer
+    /// fails to play from the server.
+    pub fn give_up_on_server(&self) {
+        log::info!(
+            "upnp: {} could not play from the server. Serving local files",
+            self.shared.renderer.name
+        );
+        self.server_failed.store(true, Ordering::Release);
+    }
+
+    /// End the addresses at the server that are not in `tokens`.
+    fn end_addresses(&self, tokens: &[&str]) {
+        self.addresses.end_unused();
+        self.at_server.lock().retain(|url| {
+            let kept = tokens.contains(&url.as_str());
+            if !kept {
+                self.addresses.end(url.clone());
+            }
+            kept
+        });
     }
 
     /// Serve `path` and return its token, its URL and its cover's URL.
@@ -334,25 +418,31 @@ impl Session {
 
     /// Stop serving every token but these, ending their connections.
     pub fn retain(&self, tokens: &[&str]) {
+        self.end_addresses(tokens);
         self.listener.retain(tokens);
     }
 
     /// Stop serving every token but these, leaving connections open on
     /// them to finish.
     pub fn revoke(&self, tokens: &[&str]) {
+        self.end_addresses(tokens);
         self.listener.revoke(tokens);
     }
 
-    /// The token in a URL this session handed out.
+    /// Return the token for a URL this session issued. A server URL is
+    /// its own token.
     pub fn token_of<'a>(&self, uri: &'a str) -> Option<&'a str> {
+        if self.is_at_server(uri) {
+            return Some(uri);
+        }
         let rest = uri.strip_prefix(&self.base)?.strip_prefix("/t/")?;
         rest.split('.').next()
     }
 
-    /// Returns a connection warning until the first track request in this
-    /// session, then `None`.
-    pub fn unreached(&self) -> Option<String> {
-        (!self.listener.fetched()).then(|| {
+    /// Report a connection problem for a local `token` until the renderer
+    /// requests a track here. Return `None` after that or for a server URL.
+    pub fn unreached(&self, token: &str) -> Option<String> {
+        (!self.is_at_server(token) && !self.listener.fetched()).then(|| {
             format!(
                 "{} cannot connect to this device at {}: a firewall or a separate network is in the way",
                 self.shared.renderer.name,
@@ -511,6 +601,7 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.shared.closed.store(true, Ordering::Release);
         let _ = self.stop.try_send(());
+        self.end_addresses(&[]);
         super::discovery::forget_gone(self.gone);
         // Unsubscribe off this thread: the renderer may be gone, and whoever
         // closed the session is not waiting on its answer.
@@ -527,6 +618,12 @@ impl Drop for Session {
                 }
             });
     }
+}
+
+/// Ask `source` for addresses, and tell the player as each answer arrives.
+fn ask_through(source: Arc<dyn media::Source>, shared: &Arc<Shared>, port: u16) -> Addresses {
+    let on_event = shared.on_event.clone();
+    Addresses::new(source, port, move || on_event(Event::Addressed))
 }
 
 /// Tolerance for group volume readings, since Sonos averages the rounded

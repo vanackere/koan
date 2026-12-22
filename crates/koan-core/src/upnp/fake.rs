@@ -50,6 +50,8 @@ pub struct FakeRenderer {
     /// Simulate a firewall that allows replies but blocks track requests
     /// and events.
     pub cut_off: std::sync::atomic::AtomicBool,
+    /// Acknowledge `Play` but stay stopped to simulate a failed fetch.
+    pub silent: std::sync::atomic::AtomicBool,
     /// Switched off: the port is closed, so nothing connects.
     off: std::sync::atomic::AtomicBool,
     stale_uri: Mutex<Option<String>>,
@@ -76,6 +78,7 @@ impl FakeRenderer {
             seeks_only_playing: Default::default(),
             refuses_next: Default::default(),
             cut_off: Default::default(),
+            silent: Default::default(),
             off: Default::default(),
             stale_uri: Default::default(),
             player: Default::default(),
@@ -175,16 +178,20 @@ impl FakeRenderer {
 
     /// The track reaches its end, as the renderer would play it out.
     pub fn finish_track(&self) {
-        {
+        let next = {
             let mut s = self.state.lock();
+            s.position_ms = 0;
             if s.next_uri.is_empty() {
                 s.transport = "STOPPED";
-                s.position_ms = 0;
+                None
             } else {
                 s.uri = std::mem::take(&mut s.next_uri);
                 s.transport = "PLAYING";
-                s.position_ms = 0;
+                Some(s.uri.clone())
             }
+        };
+        if let Some(next) = next {
+            self.fetch(&next);
         }
         self.notify_transport();
     }
@@ -404,6 +411,7 @@ impl FakeRenderer {
                 s.next_uri = get("NextURI");
                 vec![]
             }
+            "Play" if self.silent.load(std::sync::atomic::Ordering::Relaxed) => vec![],
             "Play" => {
                 s.transport = "PLAYING";
                 transport_changed = true;

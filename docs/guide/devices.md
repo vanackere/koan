@@ -336,8 +336,12 @@ whole group.
   kōan skips files beyond these limits and shows the reason in the queue.
 - **UPnP must be on** in the Sonos app's connection security settings, as it is
   by default.
-- **Speakers on a separate network**, such as a smart home network, need
-  access to the device you play from. Set
+- **Tracks from your kōan server.** Speakers fetch the original files directly
+  from the server without connecting to the device you play from. Make sure
+  the speakers can reach the address in `server.url`.
+- **Local files and tracks with EQ.** Speakers fetch these from the device
+  you play from. To allow access from a separate network, such as a smart
+  home network, set
   [`renderer_port`](../reference/configuration.md) and open those ports.
 - **Regrouping while kōan plays** can stop the music. Pick the group again under
   Output.
