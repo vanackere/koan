@@ -10,6 +10,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.os.Build
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
@@ -61,6 +62,9 @@ class PlaybackService : MediaSessionService() {
             .stateIn(scope, SharingStarted.Eagerly, true)
     }
 
+    /** `OutputRouter`, on the Android versions that have an output switcher. */
+    private var closeRouter: (() -> Unit)? = null
+
     private var focus: AudioFocusRequest? = null
     /** Paused for a transient loss of focus, so to resume when it comes back. */
     private var resumeOnGain = false
@@ -90,6 +94,7 @@ class PlaybackService : MediaSessionService() {
     override fun onCreate() {
         super.onCreate()
         audio = getSystemService(AudioManager::class.java)
+        val switcher = (application as KoanApp).routes
         val open = PendingIntent.getActivity(
             this,
             0,
@@ -100,10 +105,11 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this).build().apply { setSmallIcon(R.drawable.ic_notification) },
         )
-        session = MediaSession.Builder(this, KoanPlayer(engine, scope, ArtProvider.authority(this)))
+        session = MediaSession.Builder(this, KoanPlayer(engine, scope, ArtProvider.authority(this), switcher.controller))
             .setSessionActivity(open)
             .setBitmapLoader(CacheBitmapLoader(ArtBitmapLoader(this, scope)))
             .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) closeRouter = OutputRouter(this, engine, switcher, scope)::close
         ContextCompat.registerReceiver(
             this,
             noisy,
@@ -148,6 +154,7 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        closeRouter?.invoke()
         audio.unregisterAudioDeviceCallback(routes)
         unregisterReceiver(noisy)
         releaseFocus()

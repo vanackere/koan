@@ -23,6 +23,7 @@ import com.google.common.util.concurrent.ListenableFuture
 import com.google.common.util.concurrent.SettableFuture
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -45,6 +46,8 @@ class KoanPlayer(
     private val scope: CoroutineScope,
     /** `ArtProvider`'s, which names each item's artwork. */
     private val artAuthority: String,
+    /** The id of the routing session for the renderer, if any. The media session carries it, so that the output switcher can find the routing session. */
+    private val routing: StateFlow<String?>,
 ) : SimpleBasePlayer(Looper.getMainLooper()) {
     private var mapped = emptyList<QueueItem>()
     private var mappedItems = emptyList<MediaItemData>()
@@ -59,6 +62,7 @@ class KoanPlayer(
                 invalidateState()
             }
         }
+        scope.launch { routing.collect { invalidateState() } }
         scope.launch {
             // A session publishes a new state for every invalidation, and
             // controllers extrapolate the position themselves: an anchor that
@@ -85,7 +89,7 @@ class KoanPlayer(
         val volume = volume()
         return State.Builder()
             .setAvailableCommands(if (volume == null) COMMANDS else COMMANDS_WITH_VOLUME)
-            .setDeviceInfo(if (volume == null) DeviceInfo.UNKNOWN else RENDERER)
+            .setDeviceInfo(if (volume == null) DeviceInfo.UNKNOWN else renderer(routing.value))
             .setDeviceVolume(volume ?: 0)
             .setPlaylist(items)
             .setCurrentMediaItemIndex(current.coerceAtLeast(0))
@@ -229,7 +233,8 @@ class KoanPlayer(
         /** One press of a volume key, in percent. */
         const val VOLUME_STEP = 3
 
-        val RENDERER: DeviceInfo = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMaxVolume(MAX_VOLUME).build()
+        fun renderer(routing: String?): DeviceInfo =
+            DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMaxVolume(MAX_VOLUME).setRoutingControllerId(routing).build()
     }
 }
 
