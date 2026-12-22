@@ -315,7 +315,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("t.flac");
         std::fs::write(&file, b"fLaC").unwrap();
-        let live = serve::Listener::start(Box::new(|_, _| {})).unwrap();
+        let live = serve::Listener::start(0, Box::new(|_, _| {})).unwrap();
         let token = live.add(serve::Served::File {
             path: file,
             mime: "audio/flac".into(),

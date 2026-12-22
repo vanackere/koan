@@ -49,6 +49,9 @@ pub struct FakeRenderer {
     /// Hang up on a file after this many bytes, as a network that goes would
     /// have it; 0 reads all of it.
     pub reads: std::sync::atomic::AtomicUsize,
+    /// Simulate a firewall that allows replies but blocks track requests
+    /// and events.
+    pub cut_off: std::sync::atomic::AtomicBool,
     /// Switched off: the port is closed, so nothing connects.
     off: std::sync::atomic::AtomicBool,
     subscribed: std::sync::atomic::AtomicUsize,
@@ -74,6 +77,7 @@ impl FakeRenderer {
             refuses_next: Default::default(),
             refuses_uri: Default::default(),
             reads: Default::default(),
+            cut_off: Default::default(),
             off: Default::default(),
             subscribed: Default::default(),
             stale_uri: Default::default(),
@@ -220,7 +224,7 @@ impl FakeRenderer {
     }
 
     fn notify(&self, event: &str) {
-        if !self.events {
+        if !self.events || self.cut_off.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let body = format!(
@@ -443,6 +447,9 @@ impl FakeRenderer {
     /// Fetch what it was given, as a renderer starts to. A file is read
     /// whole; a stream, which has no length, is read on as it is made.
     fn fetch(&self, uri: &str) {
+        if self.cut_off.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let Ok(url) = Url::parse(uri) else { return };
         let Ok(mut stream) = TcpStream::connect((url.host_str().unwrap(), url.port().unwrap()))
         else {

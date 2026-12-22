@@ -1535,7 +1535,13 @@ impl Player {
                     self.track_ended();
                 } else {
                     log::info!("upnp: renderer stopped at {at}ms");
+                    let problem = self.renderer.as_ref().and_then(|l| l.session.unreached());
                     self.renderer_released();
+                    if let Some(problem) = problem {
+                        log::warn!("upnp: {problem}");
+                        self.shared_state
+                            .update_renderer(|o| o.problem = Some(problem));
+                    }
                 }
             }
             session::Transport::Transitioning => {}
@@ -1794,6 +1800,28 @@ mod tests {
         };
         rig.connect();
         rig
+    }
+
+    /// Check that Output reports a connection problem when a firewall blocks
+    /// track requests and the renderer stops at once.
+    #[test]
+    fn a_renderer_that_cannot_reach_us_says_why_it_stopped() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        r.fake
+            .cut_off
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        r.player.process_command(PlayerCommand::UseRenderer(None));
+        r.connect();
+        r.player.process_command(PlayerCommand::Play(r.ids[0]));
+        r.past_grace();
+        r.fake.press_stop(0);
+        r.link().session.look();
+        r.pump_until(|p| {
+            p.shared_state
+                .renderer()
+                .is_some_and(|o| o.problem.is_some_and(|w| w.contains("cannot fetch")))
+        });
+        assert_eq!(r.state(), PlaybackState::Paused);
     }
 
     impl Rig {

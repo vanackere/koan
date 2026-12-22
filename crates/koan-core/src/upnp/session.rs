@@ -200,21 +200,25 @@ impl Session {
             let seen = seen.clone();
             let trust = trust.clone();
             let heard = volume.clone();
-            Listener::start(Box::new(move |sid, body| {
-                let known = trust.sids.lock().iter().any(|s| s == sid);
-                if !known && !trust.subscribing.load(Ordering::Acquire) {
-                    return;
-                }
-                seen.store(true, Ordering::Release);
-                let change = parse_notify(&body);
-                if let Some(volume) = change.volume.filter(|_| known) {
-                    heard.store(u16::from(volume), Ordering::Release);
-                    on_event(Event::Volume(volume));
-                }
-                if change.transport {
-                    let _ = look.try_send(());
-                }
-            }))
+            let port = crate::config::Config::cached().playback.renderer_port;
+            Listener::start(
+                port,
+                Box::new(move |sid, body| {
+                    let known = trust.sids.lock().iter().any(|s| s == sid);
+                    if !known && !trust.subscribing.load(Ordering::Acquire) {
+                        return;
+                    }
+                    seen.store(true, Ordering::Release);
+                    let change = parse_notify(&body);
+                    if let Some(volume) = change.volume.filter(|_| known) {
+                        heard.store(u16::from(volume), Ordering::Release);
+                        on_event(Event::Volume(volume));
+                    }
+                    if change.transport {
+                        let _ = look.try_send(());
+                    }
+                }),
+            )
             .map_err(|e| format!("cannot listen for {}: {e}", renderer.name))?
         };
         let base = base_url(ip, listener.port());
@@ -402,6 +406,18 @@ impl Session {
         let (_, path) = uri.strip_prefix("http://")?.split_once('/')?;
         let token = path.strip_prefix("t/")?.split('.').next()?;
         (token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit())).then_some(token)
+    }
+
+    /// Returns a connection warning until the first track request in this
+    /// session, then `None`.
+    pub fn unreached(&self) -> Option<String> {
+        (!self.listener.fetched()).then(|| {
+            format!(
+                "{} cannot fetch music from this device ({}): a firewall or a separate network blocks the connection",
+                self.shared.renderer.name,
+                self.shared.base.lock().trim_start_matches("http://")
+            )
+        })
     }
 
     /// It turned a connection away, said goodbye on the network, or could not
