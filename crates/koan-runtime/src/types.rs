@@ -3224,6 +3224,10 @@ pub struct OutputInfo {
 pub struct OutputRoom {
     pub id: String,
     pub name: String,
+    /// The volume of this room, 0–100, while its group is the output. `None`
+    /// until kōan has read it, or if the device cannot set the volume of a
+    /// room.
+    pub volume: Option<u8>,
 }
 
 /// An output to play through.
@@ -3276,6 +3280,7 @@ impl OutputsInfo {
                 .map(|r| OutputRoom {
                     id: r.id,
                     name: r.name,
+                    volume: r.volume,
                 })
                 .collect(),
         };
