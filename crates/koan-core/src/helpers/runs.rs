@@ -9,10 +9,10 @@
 pub enum RunRole {
     /// On no record: a row of its own.
     Alone,
-    /// A record of one track titled as the record, as a single is: a row of
-    /// its own.
+    /// The only track of its run. It gets no heading, because the heading would
+    /// take more room than the track.
     Single,
-    /// The first row of a record's run, under the record's heading.
+    /// The first row of a run of two or more, under the record's heading.
     Opens,
     /// A later row of the run above.
     Continues,
@@ -25,7 +25,6 @@ pub struct RecordOf<'a> {
     pub album_id: Option<i64>,
     pub album: &'a str,
     pub album_artist: &'a str,
-    pub title: &'a str,
 }
 
 impl RecordOf<'_> {
@@ -38,11 +37,6 @@ impl RecordOf<'_> {
             (Some(a), Some(b)) => a == b,
             _ => self.album == first.album && self.album_artist == first.album_artist,
         }
-    }
-
-    fn titled_as_record(&self) -> bool {
-        let fold = |s: &str| s.trim().to_lowercase();
-        fold(self.title) == fold(self.album)
     }
 }
 
@@ -66,7 +60,7 @@ pub fn record_runs(rows: &[RecordOf]) -> Vec<RunRole> {
                 joins
             })
             .count();
-        if len == 1 && first.titled_as_record() {
+        if len == 1 {
             roles.push(RunRole::Single);
         } else {
             roles.push(RunRole::Opens);
@@ -81,12 +75,11 @@ pub fn record_runs(rows: &[RecordOf]) -> Vec<RunRole> {
 mod tests {
     use super::*;
 
-    fn row<'a>(album_id: Option<i64>, album: &'a str, title: &'a str) -> RecordOf<'a> {
+    fn row(album_id: Option<i64>, album: &str) -> RecordOf<'_> {
         RecordOf {
             album_id,
             album,
             album_artist: "Artist",
-            title,
         }
     }
 
@@ -94,16 +87,17 @@ mod tests {
     fn rows_next_to_each_other_on_one_record_are_one_run() {
         use RunRole::*;
         let rows = [
-            row(Some(1), "Record", "One"),
-            row(Some(1), "Record", "Two"),
-            row(None, "", "Loose"),
-            row(Some(2), "Song", " song "),
-            row(Some(3), "Other", "Three"),
-            row(Some(1), "Record", "Again"),
+            row(Some(1), "Record"),
+            row(Some(1), "Record"),
+            row(None, ""),
+            row(Some(2), "Other"),
+            row(Some(1), "Record"),
         ];
+        // A run of one track gets no heading, even if the record appears again
+        // later in the queue.
         assert_eq!(
             record_runs(&rows),
-            [Opens, Continues, Alone, Single, Opens, Opens]
+            [Opens, Continues, Alone, Single, Single]
         );
     }
 
@@ -111,18 +105,18 @@ mod tests {
     fn an_id_tells_editions_apart_and_a_missing_one_falls_back_to_the_names() {
         use RunRole::*;
         let rows = [
-            row(Some(1), "Record", "One"),
-            row(Some(2), "Record", "Two"),
-            row(None, "Record", "Three"),
-            row(Some(2), "Record", "Four"),
+            row(Some(1), "Record"),
+            row(Some(2), "Record"),
+            row(None, "Record"),
+            row(Some(2), "Record"),
         ];
-        assert_eq!(record_runs(&rows), [Opens, Opens, Continues, Continues]);
+        assert_eq!(record_runs(&rows), [Single, Opens, Continues, Continues]);
         // A run opened without an id takes the first id it meets.
         let rows = [
-            row(None, "Record", "One"),
-            row(Some(1), "Record", "Two"),
-            row(Some(2), "Record", "Three"),
+            row(None, "Record"),
+            row(Some(1), "Record"),
+            row(Some(2), "Record"),
         ];
-        assert_eq!(record_runs(&rows), [Opens, Continues, Opens]);
+        assert_eq!(record_runs(&rows), [Opens, Continues, Single]);
     }
 }

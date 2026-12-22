@@ -2855,7 +2855,6 @@ impl KoanEngine {
                     album_id: t.album_id,
                     album: &t.album_title,
                     album_artist: &t.album_artist_name,
-                    title: &t.title,
                 })
                 .collect();
             let runs = koan_core::helpers::record_runs(&records);
@@ -7004,7 +7003,6 @@ impl KoanEngine {
                 album_id: i.album_id,
                 album: &i.album,
                 album_artist: &i.album_artist,
-                title: &i.title,
             })
             .collect();
         let runs = koan_core::helpers::record_runs(&records);

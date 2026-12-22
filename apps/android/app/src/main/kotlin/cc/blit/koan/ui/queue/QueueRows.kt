@@ -51,7 +51,7 @@ sealed interface QueueRow {
         /**
          * The queue as the engine grouped it: a heading above each row that
          * opens a record's run, the run's rows beneath it, and rows on no
-         * record or of a single standing alone.
+         * record or alone on theirs.
          */
         fun build(queue: List<QueueItem>, grouped: Boolean): List<QueueRow> {
             if (!grouped) return queue.map(::Track)

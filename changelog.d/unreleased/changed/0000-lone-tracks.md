@@ -1,0 +1,1 @@
+- **A lone track takes one row.** In the queue and playlists, a track with no neighbour from its record now shows on one row with its sleeve, artist and record. Before, only singles did. Any other track took two rows: a heading for the record, then the track.

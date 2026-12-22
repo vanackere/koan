@@ -101,8 +101,8 @@ impl Layout {
 
 impl Layout {
     /// The queue as koan-core groups it (`record_runs`): a heading above
-    /// each run of one record, and a row of its own for a single or a track
-    /// on no record. Flat, every track is a row of its own.
+    /// each run of one record, and a row of its own for a run of one or a
+    /// track on no record. Flat, every track is a row of its own.
     pub fn build(entries: &[QueueEntry], grouped: bool, facts: &Facts) -> Self {
         let mut lines = Vec::with_capacity(entries.len() + entries.len() / 8);
         let mut line_of = Vec::with_capacity(entries.len());
@@ -116,7 +116,6 @@ impl Layout {
                         .and_then(|p| p.album_id),
                     album: &e.album,
                     album_artist: &e.album_artist,
-                    title: &e.title,
                 })
                 .collect();
             record_runs(&records)
@@ -480,8 +479,9 @@ fn track_of<'e>(
         Some(c) => (c.artist.as_str(), c.differ),
         None => (e.artist.as_str(), tag_credits(e).differ),
     };
-    // A row standing alone says who it is by; under a heading, only where
-    // that differs from the record's.
+    // A track without a heading shows its artist and record. A track under a
+    // heading shows its artist only if it differs from the artist of the
+    // record.
     let artist = (single || differ)
         .then_some(artist)
         .filter(|a| !a.is_empty());
@@ -496,7 +496,7 @@ fn track_of<'e>(
         number,
         title: &e.title,
         artist: artist.map(|a| (a, e.db_id.map(Link::ArtistOfTrack))),
-        album: (!grouped).then_some((e.album.as_str(), e.db_id.map(Link::AlbumOfTrack))),
+        album: (!grouped || single).then_some((e.album.as_str(), e.db_id.map(Link::AlbumOfTrack))),
         favourite: e.db_id.map(|_| false),
         codec: e.codec.as_deref(),
         duration_ms: e.duration_ms,
@@ -988,13 +988,13 @@ mod tests {
 
     #[test]
     fn a_track_without_an_album_ends_the_group_above_it() {
-        let mut entries: Vec<_> = (0..3).map(|n| entry(n, "album")).collect();
-        entries[1].album.clear();
+        let mut entries: Vec<_> = (0..5).map(|n| entry(n, "album")).collect();
+        entries[2].album.clear();
         let area = Rect::new(0, 0, 60, 20);
-        // heading, 0, 1, heading, 2
+        // heading, 0, 1, 2, heading, 3, 4
         assert_eq!(
             display_line_count(&Layout::build(&entries, true, &Facts::default())),
-            5
+            7
         );
         assert_eq!(
             QueueView::album_group_at_y(
@@ -1003,16 +1003,16 @@ mod tests {
                 0,
                 0
             ),
-            Some((0, 0))
+            Some((0, 1))
         );
         assert_eq!(
             QueueView::album_group_at_y(
                 &Layout::build(&entries, true, &Facts::default()),
                 area,
                 0,
-                3
+                4
             ),
-            Some((2, 2))
+            Some((3, 4))
         );
     }
 
@@ -1149,7 +1149,7 @@ mod tests {
     }
 
     #[test]
-    fn a_single_and_a_loose_track_have_no_heading() {
+    fn a_track_alone_on_its_record_has_no_heading() {
         let entries = fixture();
         let layout = Layout::build(&entries, true, &Facts::default());
         let singles: Vec<usize> = layout
@@ -1160,13 +1160,20 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(singles, [6, 7]);
+        assert_eq!(singles, [3, 6, 7, 8]);
         let headings = layout
             .lines()
             .iter()
             .filter(|l| matches!(l, Line::Heading { .. }))
             .count();
-        assert_eq!(headings, 4, "the repeated track opens a run of its own");
+        assert_eq!(
+            headings, 2,
+            "a repeated track is not part of the earlier run"
+        );
+        // The track has no heading, so its row shows the name of the record.
+        let lines = text(&render(&entries, true, 120, 20));
+        assert!(lines[10].contains("Baby"), "{}", lines[10]);
+        assert!(lines[10].contains("No More Violence"), "{}", lines[10]);
         let flat = Layout::build(&entries, false, &Facts::default());
         assert!(flat.lines().iter().all(|l| matches!(l, Line::Single(_))));
     }
@@ -1178,7 +1185,7 @@ mod tests {
             let buf = render(&entries, true, w, h);
             let lines = text(&buf);
             // The row's menu button is not one of its columns.
-            let shown: Vec<String> = lines[..entries.len() + 4]
+            let shown: Vec<String> = lines[..entries.len() + 2]
                 .iter()
                 .map(|l| l.replace('\u{22ef}', " "))
                 .collect();

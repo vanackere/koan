@@ -125,5 +125,5 @@ fun playlistRows(entries: List<PlaylistEntry>, grouped: Boolean): List<PlaylistR
     return rows
 }
 
-/** A row grouping leaves without a heading above it: on no record, or a single. */
+/** Whether the row has no heading above it: the track has no record, or is the only track of its run. */
 val PlaylistEntry.standsAlone get() = run == RunRole.ALONE || run == RunRole.SINGLE

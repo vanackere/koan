@@ -113,7 +113,7 @@ The artist browser lists artists by name under a heading per initial, as a phone
 
 ## The queue
 
-The queue is grouped by record: a heading with the sleeve over each record's run, and a track standing alone with its own sleeve. The playing track is in the accent colour.
+The queue is grouped by record: a heading with the sleeve over each run of two or more tracks from one record, and any other track on a row of its own with its sleeve. The playing track is in the accent colour.
 
 | Action | How |
 |--------|-----|

@@ -54,7 +54,7 @@ Every action with a key has a way to reach it by pointer. `m`, or `⋯ actions` 
 
 ## The queue
 
-The queue lists what is queued in album runs, as the apps do: a heading over each run of tracks from one album, with its year, how many tracks, how long and the format when they share one, and the tracks under it. A single, a one-track album and a track with no album stand as rows of their own.
+The queue lists what is queued in album runs, as the apps do: a heading over each run of two or more tracks from one album, with its year, how many tracks, how long and the format when they share one, and the tracks under it. Any other track stands as a row of its own.
 
 `v`, or `by album` in the heading, switches to a row per track, which names each track's artist and album; the choice is kept in `config.local.toml`.
 
