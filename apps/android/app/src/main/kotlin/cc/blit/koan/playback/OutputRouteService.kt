@@ -66,8 +66,8 @@ class OutputRouteService : MediaRoute2ProviderService() {
 
     private fun publish() {
         val outputs = outputs()
-        notifyRoutes(routes(outputs).map(::info))
         val to = routed(outputs)
+        notifyRoutes(routes(outputs).map { info(it, to?.volume?.takeIf { _ -> it.id in to.selected }) })
         val open = session
         val ready = opening?.takeIf { to != null && (it.moved || it.output == to.output) }
         when {
@@ -87,10 +87,13 @@ class OutputRouteService : MediaRoute2ProviderService() {
         shared.busy = session != null || opening != null
     }
 
-    private fun info(route: Route) = MediaRoute2Info.Builder(route.id, route.name)
+    /** `volume` is the group's, for a route that is part of the output. */
+    private fun info(route: Route, volume: Int?) = MediaRoute2Info.Builder(route.id, route.name)
         .setDescription(route.detail)
         .addFeature(FEATURE)
-        .setVolumeHandling(MediaRoute2Info.PLAYBACK_VOLUME_FIXED)
+        .setVolumeHandling(if (volume == null) MediaRoute2Info.PLAYBACK_VOLUME_FIXED else MediaRoute2Info.PLAYBACK_VOLUME_VARIABLE)
+        .setVolumeMax(MAX_VOLUME)
+        .setVolume(volume ?: 0)
         .setExtras(Bundle().apply { putString(OUTPUT, route.output) })
         .apply {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -168,9 +171,15 @@ class OutputRouteService : MediaRoute2ProviderService() {
         if (sessionId == session) ask { setOutputVolume(volume.coerceIn(0, MAX_VOLUME).toUByte()) }
     }
 
-    /** The engine sets the volume of a whole group. */
-    override fun onSetRouteVolume(requestId: Long, routeId: String, volume: Int) =
-        notifyRequestFailed(requestId, REASON_INVALID_COMMAND)
+    /**
+     * The switcher has a slider for each room of a group and none for the
+     * whole. The engine sets a group's volume only as a whole, so each of them
+     * does that, and all of them move together.
+     */
+    override fun onSetRouteVolume(requestId: Long, routeId: String, volume: Int) {
+        if (routed(outputs())?.selected?.contains(routeId) != true) return notifyRequestFailed(requestId, REASON_ROUTE_NOT_AVAILABLE)
+        ask { setOutputVolume(volume.coerceIn(0, MAX_VOLUME).toUByte()) }
+    }
 
     /** The switcher is open: look for speakers. */
     override fun onDiscoveryPreferenceChanged(preference: RouteDiscoveryPreference) {

@@ -118,7 +118,8 @@ before anything plays. While the music goes to a renderer, the phone's volume
 keys set the renderer's volume, with the screen off too. On Android 11 and later, the output
 button of the system's media controls, on the lock screen too, lists the same
 renderers, with each Sonos room on its own: pick one, set the volume, or add
-and remove rooms. Android 17 asks, on
+and remove rooms. The volume is the whole group's, whichever room's slider you
+move. Android 17 asks, on
 first launch, whether kōan may find devices on the local network; without it
 neither kind is found, and the permission can be granted later under the app's
 Nearby devices permission. A device added by address under Settings → Devices
