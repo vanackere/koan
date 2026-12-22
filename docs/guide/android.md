@@ -112,7 +112,9 @@ server. On the same Wi-Fi, the phone also finds kōan devices directly and is
 found by them, as the Apple apps do over Bonjour, and finds UPnP/DLNA
 renderers to play to. It searches for renderers when it opens and once a
 minute while it is on screen, so that Output appears in Now Playing for a
-renderer even when the phone is your only kōan device. Android 17 asks, on
+renderer even when the phone is your only kōan device. Play on, in the bar above
+the tabs, lists the same outputs under your devices, so you can pick a speaker
+before anything plays. Android 17 asks, on
 first launch, whether kōan may find devices on the local network; without it
 neither kind is found, and the permission can be granted later under the app's
 Nearby devices permission. A device added by address under Settings → Devices

@@ -257,6 +257,22 @@ internal fun canChooseOutput(outputs: OutputsInfo?, controlling: Boolean): Boole
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OutputSheet(onDismiss: () -> Unit) {
+    val on = KoanTheme.isOn
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        shape = if (on) RectangleShape else BottomSheetDefaults.ExpandedShape,
+        containerColor = if (on) KoanTheme.colors.bg else BottomSheetDefaults.ContainerColor,
+        tonalElevation = 0.dp,
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = KoanSpace.l)) {
+            DeviceOutputs()
+        }
+    }
+}
+
+/** The title and the choices of Output for the device in view. The outputs are listed again each time this comes on screen. */
+@Composable
+internal fun DeviceOutputs() {
     val mirror = koanApp().mirror
     val devices by mirror.devices.collectAsStateWithLifecycle()
     val outputs by mirror.outputs.collectAsStateWithLifecycle()
@@ -270,26 +286,16 @@ fun OutputSheet(onDismiss: () -> Unit) {
     // Wi-Fi multicast lock for the search's window; a controlled device is
     // asked over the link to list its outputs again instead.
     LaunchedEffect(picker, there != null) { if (there != null) picker.refreshThere() else picker.search() }
-    val on = KoanTheme.isOn
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        shape = if (on) RectangleShape else BottomSheetDefaults.ExpandedShape,
-        containerColor = if (on) KoanTheme.colors.bg else BottomSheetDefaults.ContainerColor,
-        tonalElevation = 0.dp,
-    ) {
-        Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = KoanSpace.l)) {
-            KoanText("Output", inset, role = KoanType.TitleSmall, tone = KoanTone.Strong, appText = true)
-            there?.let { KoanText("On $it", inset, role = KoanType.Fine, tone = KoanTone.Muted) }
-            OutputSection(
-                picker,
-                outputs,
-                renderers.output,
-                blocked = connection?.localNetworkBlocked == true,
-                controlled = there,
-                platform = controlled?.platform,
-            )
-        }
-    }
+    KoanText("Output", inset, role = KoanType.TitleSmall, tone = KoanTone.Strong, appText = true)
+    there?.let { KoanText("On $it", inset, role = KoanType.Fine, tone = KoanTone.Muted) }
+    OutputSection(
+        picker,
+        outputs,
+        renderers.output,
+        blocked = connection?.localNetworkBlocked == true,
+        controlled = there,
+        platform = controlled?.platform,
+    )
 }
 
 /**
