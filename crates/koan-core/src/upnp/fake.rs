@@ -44,6 +44,9 @@ pub struct FakeRenderer {
     pub seeks_only_playing: std::sync::atomic::AtomicBool,
     /// Fault `SetNextAVTransportURI`, as Kodi does while it opens a file.
     pub refuses_next: std::sync::atomic::AtomicBool,
+    /// Simulate a firewall that allows replies but blocks track requests
+    /// and events.
+    pub cut_off: std::sync::atomic::AtomicBool,
     /// Switched off: the port is closed, so nothing connects.
     off: std::sync::atomic::AtomicBool,
     stale_uri: Mutex<Option<String>>,
@@ -66,6 +69,7 @@ impl FakeRenderer {
             lag: Default::default(),
             seeks_only_playing: Default::default(),
             refuses_next: Default::default(),
+            cut_off: Default::default(),
             off: Default::default(),
             stale_uri: Default::default(),
         });
@@ -180,7 +184,7 @@ impl FakeRenderer {
     }
 
     fn notify(&self, event: &str) {
-        if !self.events {
+        if !self.events || self.cut_off.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
         let body = format!(
@@ -386,6 +390,9 @@ impl FakeRenderer {
     /// Fetch what it was given, as a renderer starts to. A file is read
     /// whole; a stream, which has no length, is read on as it is made.
     fn fetch(&self, uri: &str) {
+        if self.cut_off.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
         let Ok(url) = Url::parse(uri) else { return };
         let Ok(mut stream) = TcpStream::connect((url.host_str().unwrap(), url.port().unwrap()))
         else {

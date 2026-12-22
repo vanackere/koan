@@ -147,21 +147,25 @@ impl Session {
             let seen = seen.clone();
             let trust = trust.clone();
             let heard = volume.clone();
-            Listener::start(Box::new(move |sid, body| {
-                let known = trust.sids.lock().iter().any(|s| s == sid);
-                if !known && !trust.subscribing.load(Ordering::Acquire) {
-                    return;
-                }
-                seen.store(true, Ordering::Release);
-                let change = parse_notify(&body);
-                if let Some(volume) = change.volume.filter(|_| known) {
-                    heard.store(u16::from(volume), Ordering::Release);
-                    on_event(Event::Volume(volume));
-                }
-                if change.transport {
-                    let _ = look.try_send(());
-                }
-            }))
+            let port = crate::config::Config::cached().playback.renderer_port;
+            Listener::start(
+                port,
+                Box::new(move |sid, body| {
+                    let known = trust.sids.lock().iter().any(|s| s == sid);
+                    if !known && !trust.subscribing.load(Ordering::Acquire) {
+                        return;
+                    }
+                    seen.store(true, Ordering::Release);
+                    let change = parse_notify(&body);
+                    if let Some(volume) = change.volume.filter(|_| known) {
+                        heard.store(u16::from(volume), Ordering::Release);
+                        on_event(Event::Volume(volume));
+                    }
+                    if change.transport {
+                        let _ = look.try_send(());
+                    }
+                }),
+            )
             .map_err(|e| format!("cannot listen for {}: {e}", renderer.name))?
         };
         let base = match ip {
@@ -318,6 +322,18 @@ impl Session {
     pub fn token_of<'a>(&self, uri: &'a str) -> Option<&'a str> {
         let rest = uri.strip_prefix(&self.base)?.strip_prefix("/t/")?;
         rest.split('.').next()
+    }
+
+    /// Returns a connection warning until the first track request in this
+    /// session, then `None`.
+    pub fn unreached(&self) -> Option<String> {
+        (!self.listener.fetched()).then(|| {
+            format!(
+                "{} cannot connect to this device at {}: a firewall or a separate network is in the way",
+                self.shared.renderer.name,
+                self.base.trim_start_matches("http://")
+            )
+        })
     }
 
     /// It stopped answering, or said goodbye on the network: nothing more is

@@ -343,6 +343,9 @@ pub struct PlaybackConfig {
     /// Look for UPnP renderers on the network. Off, none is found, so none
     /// can be played to.
     pub renderers: bool,
+    /// The first of ten ports to allow through the firewall for UPnP
+    /// renderers, or 0 to let kōan use any free port.
+    pub renderer_port: u16,
     /// Play silence: the output runs as usual, with every sample zeroed. For
     /// automated runs on a machine someone is using.
     pub muted: bool,
@@ -465,6 +468,7 @@ impl Default for PlaybackConfig {
             renderer: None,
             renderer_name: None,
             renderers: true,
+            renderer_port: 0,
             muted: false,
             art_size: 24,
             art_graphics: true,
@@ -1629,6 +1633,7 @@ pub fn layer_of(path: &str) -> Layer {
         | "playback.renderer"
         | "playback.renderer_name"
         | "playback.renderers"
+        | "playback.renderer_port"
         | "playback.muted"
         | "playback.rate_switch_lead_in_ms"
         // Which machine serves Subsonic, and as whom. Enabling a REST API is a

@@ -28,7 +28,7 @@ Three kinds of setting are machine-scoped and always land in
 | Kind | Settings |
 |------|----------|
 | Secrets | `remote.password/api_key/device_key`, `subsonic.password`, `auth.refresh_token`, `lastfm.api_key`, `lastfm.secret`, `metamuse.key` |
-| This machine's paths, disk, hardware and account | `library.folders`, `remote.enabled/url/username/server_url`, `remote.cache_dir`, `remote.cache_limit`, `remote.download_ahead`, `remote.play_queue`, `server.url`, `auth.server`, `metamuse.url`, `playback.output_device/renderer/renderer_name/renderers/muted/rate_switch_lead_in_ms`, `subsonic.enabled/port/username/transcode/ffmpeg`, `devices.nearby/discoverable/port/addresses/nearby_control/refused/keep_running`, `updates.auto/channel`, `appearance.text_size`, everything under `dsp` |
+| This machine's paths, disk, hardware and account | `library.folders`, `remote.enabled/url/username/server_url`, `remote.cache_dir`, `remote.cache_limit`, `remote.download_ahead`, `remote.play_queue`, `server.url`, `auth.server`, `metamuse.url`, `playback.output_device/renderer/renderer_name/renderers/renderer_port/muted/rate_switch_lead_in_ms`, `subsonic.enabled/port/username/transcode/ffmpeg`, `devices.nearby/discoverable/port/addresses/nearby_control/refused/keep_running`, `updates.auto/channel`, `appearance.text_size`, everything under `dsp` |
 | Volatile UI state -- flipped by a keypress or a mouse drag | `playback.art_size/art_graphics/tui_theme/queue_grouped`, `visualizer.enabled`, `visualizer.mode`, `visualizer.matrix_overlay`, `visualizer.bass_shake`, `appearance.rainbow` |
 
 Everything else is taste, travels between machines, and goes in `config.toml`.
@@ -129,10 +129,13 @@ queue_grouped = true        # the TUI's queue in album runs rather than a row pe
 output_device = "My DAC"    # audio output device name (default: system default)
 rate_switch_lead_in_ms = 1000 # silence after a sample rate change (default: 1000)
 renderers = true            # look for UPnP renderers on the network (default: true)
+renderer_port = 0           # first UPnP port to try (default: 0, any free port)
 muted = false               # play silence (default: false)
 ```
 
 `renderer` and `renderer_name` record the UPnP renderer last chosen as the output; kōan returns to it at launch when it is on the network, and otherwise plays on `output_device`. They are written by the Output menu rather than by hand.
+
+Renderers connect to this machine to fetch music and send events. Set `renderer_port` to the first of ten TCP ports to allow through the firewall. kōan listens on the first free port in that range. For `45350`, allow TCP ports 45350–45359 from the renderers' network.
 
 ### ReplayGain
 

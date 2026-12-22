@@ -792,7 +792,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let listener = super::super::serve::Listener::start(Box::new(|_, _| {})).unwrap();
+        let listener = super::super::serve::Listener::start(0, Box::new(|_, _| {})).unwrap();
         let token = listener.add(super::super::serve::Served::Stream {
             pipe: pipe.clone(),
             art: Default::default(),
