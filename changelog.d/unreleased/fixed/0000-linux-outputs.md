@@ -1,0 +1,1 @@
+- **Each output name appears once on Linux.** kōan skips ALSA aliases and plugins such as JACK but keeps hardware outputs, PipeWire, PulseAudio and custom outputs.

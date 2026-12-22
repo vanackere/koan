@@ -85,27 +85,33 @@ impl CpalBackend {
         Self { host }
     }
 
-    /// Resolve a `DeviceInfo` back to a cpal `Device` by matching name.
+    /// Resolve a `DeviceInfo` to a cpal `Device` by name. Prefer the listed
+    /// device over an ALSA alias because `info` holds the listed device's
+    /// sample rates.
     fn resolve_device(&self, info: &DeviceInfo) -> Result<cpal::Device, BackendError> {
         let devices = self
             .host
             .output_devices()
             .map_err(|e| BackendError::Platform(e.to_string()))?;
-
-        for dev in devices {
-            if let Ok(desc) = dev.description()
-                && desc.name() == info.name
-            {
-                return Ok(dev);
-            }
+        let mut named: Vec<cpal::Device> = devices
+            .filter(|dev| dev.description().is_ok_and(|d| d.name() == info.name))
+            .collect();
+        let listed = named
+            .iter()
+            .position(|dev| dev.id().is_ok_and(|id| !is_alias(id.id())))
+            .unwrap_or(0);
+        if named.is_empty() {
+            return Err(BackendError::DeviceNotFound(info.name.clone()));
         }
-
-        Err(BackendError::DeviceNotFound(info.name.clone()))
+        Ok(named.swap_remove(listed))
     }
 
     fn device_info_from_cpal(dev: &cpal::Device, index: u64) -> Option<DeviceInfo> {
         let name = dev.description().ok()?.name().to_string();
-        let configs = dev.supported_output_configs().ok()?;
+        let configs = dev
+            .supported_output_configs()
+            .inspect_err(|e| log::info!("audio: {name} is not listed: {e}"))
+            .ok()?;
         let mut rates: Vec<f64> = Vec::new();
         for cfg in configs {
             // Collect min and max sample rates from each config range.
@@ -136,13 +142,72 @@ impl CpalBackend {
     }
 }
 
+/// ALSA converters, the null sink and sound server plugins. The `default`
+/// PCM can duplicate the PipeWire output.
+const PLUGINS: [&str; 11] = [
+    "default",
+    "null",
+    "lavrate",
+    "samplerate",
+    "speexrate",
+    "speex",
+    "upmix",
+    "vdownmix",
+    "jack",
+    "oss",
+    "a52",
+];
+
+/// ALSA aliases for each card's `hw:` device.
+const CARD_ALIASES: [&str; 17] = [
+    "plughw",
+    "sysdefault",
+    "default",
+    "dmix",
+    "dsnoop",
+    "front",
+    "rear",
+    "center_lfe",
+    "side",
+    "surround21",
+    "surround40",
+    "surround41",
+    "surround50",
+    "surround51",
+    "surround71",
+    "iec958",
+    "usbstream",
+];
+
+/// Identifies ALSA plugins and card aliases to skip. ALSA can list a dozen
+/// aliases per card, so match only known names to keep custom PCMs.
+fn is_alias(pcm: &str) -> bool {
+    match pcm.split_once(':') {
+        Some((kind, _)) => CARD_ALIASES.contains(&kind),
+        None => PLUGINS.contains(&pcm),
+    }
+}
+
 impl AudioBackend for CpalBackend {
     fn list_devices(&self) -> Result<Vec<DeviceInfo>, BackendError> {
         let devices = suppress_stderr(|| self.host.output_devices())
             .map_err(|e| BackendError::Platform(e.to_string()))?;
 
-        let mut result = Vec::new();
+        let mut result: Vec<DeviceInfo> = Vec::new();
         for (i, dev) in devices.enumerate() {
+            // Skip plugins before opening them, as they can start a sound
+            // server or wait for it.
+            if dev.id().is_ok_and(|id| is_alias(id.id())) {
+                continue;
+            }
+            // The player picks the first match by name, so it cannot select
+            // a second device with the same name.
+            let known = dev
+                .description()
+                .is_ok_and(|d| result.iter().any(|r| r.name == d.name()));
+            if known {
+                continue;
+            }
             if let Some(info) = Self::device_info_from_cpal(&dev, i as u64) {
                 result.push(info);
             }
@@ -306,6 +371,47 @@ mod tests {
         let backend = CpalBackend::new();
         let result = backend.list_devices();
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_cards_aliases_are_left_out_and_a_persons_own_pcm_is_not() {
+        for pcm in [
+            "hw:CARD=USB,DEV=0",
+            "hdmi:CARD=NVidia,DEV=1",
+            "pipewire",
+            "pulse",
+            "studio",
+            "bluealsa:DEV=00:11:22:33:44:55",
+        ] {
+            assert!(!is_alias(pcm), "{pcm}");
+        }
+        for pcm in [
+            "null",
+            "speexrate",
+            "default",
+            "plughw:CARD=USB,DEV=0",
+            "sysdefault:CARD=USB",
+            "dmix:CARD=USB,DEV=0",
+            "surround51:CARD=USB,DEV=0",
+        ] {
+            assert!(is_alias(pcm), "{pcm}");
+        }
+    }
+
+    /// Checks that listed names resolve to non-aliases on this host.
+    #[test]
+    fn every_output_listed_is_listed_once_and_can_be_opened_by_its_name() {
+        let backend = CpalBackend::new();
+        let listed = backend.list_devices().unwrap();
+        for (i, dev) in listed.iter().enumerate() {
+            assert!(
+                !listed[..i].iter().any(|d| d.name == dev.name),
+                "{}",
+                dev.name
+            );
+            let opened = backend.resolve_device(dev).unwrap();
+            assert!(!is_alias(opened.id().unwrap().id()), "{}", dev.name);
+        }
     }
 
     #[test]
