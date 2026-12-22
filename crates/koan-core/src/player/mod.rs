@@ -3464,6 +3464,8 @@ impl Player {
                     self.resume();
                 }
             }
+            PlayerCommand::Regrouping(udn) => self.renderer_regrouping(&udn),
+            PlayerCommand::Regrouped { udn, now } => self.renderer_regrouped(&udn, now),
             PlayerCommand::ReleaseRenderer(reply) => {
                 self.release_renderer();
                 let _ = reply.send(());
@@ -3745,9 +3747,14 @@ impl Player {
     /// drops off the network is gone back to next time.
     fn remember_renderer(&self, connection: Option<&crate::upnp::Connection>) {
         let renderer = connection.map(|c| c.session.renderer());
+        self.remember_output(renderer.map(|r| (r.udn.as_str(), r.name.as_str())));
+    }
+
+    /// `remember_renderer`, by the renderer's udn and name.
+    fn remember_output(&self, renderer: Option<(&str, &str)>) {
         if let Err(e) = crate::config::Config::persist(|cfg| {
-            cfg.playback.renderer = renderer.map(|r| r.udn.clone());
-            cfg.playback.renderer_name = renderer.map(|r| r.name.clone());
+            cfg.playback.renderer = renderer.map(|(udn, _)| udn.to_owned());
+            cfg.playback.renderer_name = renderer.map(|(_, name)| name.to_owned());
         }) {
             log::error!("failed to save the output: {e}");
         }

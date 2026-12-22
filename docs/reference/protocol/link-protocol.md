@@ -49,6 +49,7 @@ A field marked `?` may be absent, and senders leave most of them out when they h
 | `setOutput` | `output`: `{"kind":"default"}`, `{"kind":"device","name":…}`, `{"kind":"renderer","udn":…}` | Play through this output from now on |
 | `refreshOutputs` | | List outputs again, and report them if they moved |
 | `setRendererVolume` | `volume` (0–100) | The volume of the UPnP renderer the device plays to |
+| `groupRoom` | `output` (a renderer's UDN), `room` (an ID from a `rooms` list in the same household), `join` | Have a room join or leave Sonos group `output`. Requires a live route |
 | `setPreset` | `device`, `profile?` | Play output `device` through DSP profile `profile`, or untouched with `null` |
 | `watchLevels` | `on` | Report audio levels while `on`: a controller has playing bars on screen |
 
@@ -89,7 +90,7 @@ A field marked `?` may be absent, and senders leave most of them out when they h
 
 `sleep` is the sleep timer as set: `{"kind":"at","unix_ms":n}` (when it ends, ms since the epoch), `{"kind":"endOfTrack"}` or `{"kind":"endOfRecord"}`.
 
-`outputs` is what the device can play through: `devices` (its own audio outputs) and `renderers` (the UPnP renderers it sees), each a list of `{"id","name","kind?","detail?","busy?","preset?","unsaved?"}`; `current`, an output as `setOutput` takes it; `volume?`, the renderer's volume; `profiles`, its EQ presets; and `dspEnabled`. `kind` is how an output is connected (`usb`, `bluetooth`, `upnp` and others), `detail` a renderer's make and model, `busy` that it is playing for something else, `preset` the EQ preset it was set from, and `unsaved` that its EQ has changed since.
+`outputs` is what the device can play through: `devices` (its own audio outputs) and `renderers` (the UPnP renderers it sees), each a list of `{"id","name","kind?","detail?","busy?","preset?","unsaved?","rooms?"}`; `current`, an output as `setOutput` takes it; `volume?`, the renderer's volume; `profiles`, its EQ presets; and `dspEnabled`. `kind` is how an output is connected (`usb`, `bluetooth`, `upnp` and others), `detail` a renderer's make and model, `busy` that it is playing for something else, `preset` the EQ preset it was set from, and `unsaved` that its EQ has changed since. `rooms` lists the Sonos group's rooms as `{"id","name"}`, coordinator first.
 
 A levels frame `f` is an array `[atMs, low, mid, high]`: milliseconds into the track it was heard at, then three bands in thousandths (0–1000).
 

@@ -33,6 +33,10 @@ pub struct State {
     callbacks: Vec<String>,
 }
 
+/// A Sonos household with each group's player IDs and description URLs,
+/// coordinator first.
+pub type Household = Arc<Mutex<Vec<Vec<(String, String)>>>>;
+
 pub struct FakeRenderer {
     pub state: Arc<Mutex<State>>,
     port: u16,
@@ -58,6 +62,7 @@ pub struct FakeRenderer {
     /// The Sonos player it stands in for, and its `ZoneGroupState`.
     player: Mutex<String>,
     groups: Mutex<String>,
+    household: Mutex<Option<Household>>,
 }
 
 impl FakeRenderer {
@@ -83,6 +88,7 @@ impl FakeRenderer {
             stale_uri: Default::default(),
             player: Default::default(),
             groups: Default::default(),
+            household: Default::default(),
         });
         let serving = fake.clone();
         thread::spawn(move || {
@@ -144,6 +150,59 @@ impl FakeRenderer {
             }),
             ..self.renderer()
         }
+    }
+
+    /// Share group changes with the other speakers in `household`.
+    pub fn live_in(&self, household: Household) {
+        *self.household.lock() = Some(household);
+    }
+
+    /// Leave the group it is in for one of its own, or for `lead`'s.
+    fn move_to(&self, lead: Option<&str>) {
+        let household = self.household.lock().clone().expect("a household");
+        let mut groups = household.lock();
+        let me = self.player.lock().clone();
+        let mut moved = None;
+        for group in groups.iter_mut() {
+            if let Some(at) = group.iter().position(|(p, _)| *p == me) {
+                moved = Some(group.remove(at));
+            }
+        }
+        groups.retain(|g| !g.is_empty());
+        let moved = moved.expect("in a group");
+        match lead {
+            Some(lead) => groups
+                .iter_mut()
+                .find(|g| g[0].0 == lead)
+                .expect("a group to join")
+                .push(moved),
+            None => groups.push(vec![moved]),
+        }
+        // What the group plays is not its own any more.
+        self.state.lock().transport = "STOPPED";
+    }
+
+    fn zone_group_state(&self) -> String {
+        let Some(household) = self.household.lock().clone() else {
+            return self.groups.lock().clone();
+        };
+        let groups: String = household
+            .lock()
+            .iter()
+            .map(|g| {
+                let members: String = g
+                    .iter()
+                    .map(|(p, at)| {
+                        format!(r#"<ZoneGroupMember UUID="{p}" Location="{at}" ZoneName="{p}"/>"#)
+                    })
+                    .collect();
+                format!(
+                    r#"<ZoneGroup Coordinator="{}" ID="1">{members}</ZoneGroup>"#,
+                    g[0].0
+                )
+            })
+            .collect();
+        format!("<ZoneGroupState><ZoneGroups>{groups}</ZoneGroups></ZoneGroupState>")
     }
 
     pub fn set_groups(&self, state: &str) {
@@ -393,6 +452,19 @@ impl FakeRenderer {
                 ("Source".into(), String::new()),
                 ("Sink".into(), self.sink.to_string()),
             ],
+            "BecomeCoordinatorOfStandaloneGroup" => {
+                drop(s);
+                self.move_to(None);
+                self.notify_transport();
+                s = self.state.lock();
+                vec![]
+            }
+            "SetAVTransportURI" if get("CurrentURI").starts_with("x-rincon:") => {
+                drop(s);
+                self.move_to(get("CurrentURI").strip_prefix("x-rincon:"));
+                s = self.state.lock();
+                vec![]
+            }
             "SetAVTransportURI" => {
                 if self.lag.load(std::sync::atomic::Ordering::Relaxed) && !s.uri.is_empty() {
                     *self.stale_uri.lock() = Some(s.uri.clone());
@@ -458,7 +530,7 @@ impl FakeRenderer {
             ],
             "GetVolume" => vec![("CurrentVolume".into(), s.volume.to_string())],
             "GetZoneGroupState" => {
-                vec![("ZoneGroupState".into(), self.groups.lock().clone())]
+                vec![("ZoneGroupState".into(), self.zone_group_state())]
             }
             "GetGroupVolume" => vec![("CurrentVolume".into(), s.volume.to_string())],
             "SetVolume" | "SetGroupVolume" => {

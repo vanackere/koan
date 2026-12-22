@@ -202,6 +202,15 @@ pub enum PlayerCommand {
     /// The renderer used last time did not turn up, or is someone else's:
     /// play here what was held for it.
     ResumeRendererMissed,
+    /// A room is joining or leaving the active Sonos group on renderer `udn`.
+    /// Until `Regrouped`, treat stops as part of the group change.
+    Regrouping(String),
+    /// The result of regrouping is `None` on failure. Otherwise `now` holds
+    /// the group name and a session for any new coordinator.
+    Regrouped {
+        udn: String,
+        now: Option<(String, Option<Box<crate::upnp::Connection>>)>,
+    },
     /// The app is quitting. Stop the renderer, which would otherwise play out
     /// its buffer and be left on a URL nothing serves, then answer. Nothing
     /// else changes: the session as saved is what the next launch resumes.

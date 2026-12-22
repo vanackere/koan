@@ -84,7 +84,14 @@ pub(super) struct RendererLink {
     /// Tracks this renderer cannot play, marked failed in the queue for as
     /// long as it is the output.
     refused: Vec<QueueItemId>,
+    /// Deadline for ignoring stops during regrouping. See
+    /// `PlayerCommand::Regrouping`.
+    regrouping: Option<Instant>,
 }
+
+/// Time to wait for `Regrouped`, which the worker sends even on failure
+/// unless the thread dies.
+const REGROUPING: Duration = Duration::from_secs(60);
 
 /// One session on the renderer: what it holds, and what koan is waiting for
 /// it to do.
@@ -189,6 +196,10 @@ impl RendererLink {
     /// What it is known by as an output device, which profiles name.
     pub(super) fn device_name(&self) -> &str {
         self.session.renderer().device_name()
+    }
+
+    fn is_regrouping(&self) -> bool {
+        self.regrouping.is_some_and(|until| Instant::now() < until)
     }
 }
 
@@ -435,6 +446,7 @@ impl Player {
                 session,
                 tag,
                 refused: Vec::new(),
+                regrouping: None,
             });
         }
 
@@ -454,6 +466,49 @@ impl Player {
             )
         {
             self.track_ready(waiting.id);
+        }
+    }
+
+    /// A room is joining or leaving the group being played to.
+    pub(super) fn renderer_regrouping(&mut self, udn: &str) {
+        if let Some(link) = self.renderer.as_mut()
+            && link.session.renderer().udn == udn
+        {
+            link.regrouping = Some(Instant::now() + REGROUPING);
+        }
+    }
+
+    /// Apply the group change if `udn` is still the output. A new coordinator
+    /// continues from the current position, playing or paused as the listener
+    /// last chose.
+    pub(super) fn renderer_regrouped(
+        &mut self,
+        udn: &str,
+        now: Option<(String, Option<Box<Connection>>)>,
+    ) {
+        let Some(link) = self
+            .renderer
+            .as_mut()
+            .filter(|l| l.session.renderer().udn == udn)
+        else {
+            log::info!("upnp: keeping the output selected during regrouping");
+            return;
+        };
+        link.regrouping = None;
+        match now {
+            Some((_, Some(connection))) => {
+                self.remember_renderer(Some(&connection));
+                self.use_renderer(Some(connection));
+            }
+            Some((name, None)) => {
+                self.remember_output(Some((udn, &name)));
+                self.shared_state.update_renderer(|o| o.name = name);
+            }
+            None => {}
+        }
+        // The player ignored some reports.
+        if let Some(link) = self.renderer.as_ref() {
+            link.session.look();
         }
     }
 
@@ -1282,6 +1337,13 @@ impl Player {
                 session::Transport::Playing | session::Transport::Paused
             )
         {
+            if self
+                .renderer
+                .as_ref()
+                .is_some_and(RendererLink::is_regrouping)
+            {
+                return;
+            }
             log::info!(
                 "upnp: renderer is playing something else: {}",
                 crate::remote::media::loggable(&snap.track_uri)
@@ -1360,6 +1422,8 @@ impl Player {
                 }
                 self.follow_renderer_clock(&snap, false);
             }
+            // Leaving its group, or left by the speaker that led it.
+            session::Transport::Stopped | session::Transport::NoMedia if link.is_regrouping() => {}
             session::Transport::Stopped | session::Transport::NoMedia => {
                 if run == Run::Paused {
                     // Loaded paused and never played: stopped is where a
@@ -1842,6 +1906,100 @@ mod tests {
         });
         r.player.set_renderer_volume(50);
         assert_eq!(r.count("SnapshotGroupVolume"), 2);
+    }
+
+    /// Two rooms, the first leading and playing, and the second's fake.
+    fn playing_group(first: &str, second: &str) -> (Rig, Arc<FakeRenderer>) {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        let other = FakeRenderer::start(WAV, true, true);
+        let (lead, follower) = (r.fake.sonos(first, true), other.sonos(second, true));
+        let member = |r: &upnp::Renderer, p: &str| (p.to_owned(), r.location.to_string());
+        let household = Arc::new(parking_lot::Mutex::new(vec![vec![
+            member(&lead, first),
+            member(&follower, second),
+        ]]));
+        r.fake.live_in(household.clone());
+        other.live_in(household);
+        upnp::discovery::found(lead.clone());
+        r.player.process_command(PlayerCommand::UseRenderer(None));
+        let connection = upnp::open(lead, &r.player.command_sender()).unwrap();
+        r.player
+            .process_command(PlayerCommand::UseRenderer(Some(Box::new(connection))));
+        r.player.process_command(PlayerCommand::Play(r.ids[0]));
+        r.at(3_000);
+        (r, other)
+    }
+
+    /// Run the player as `room` leaves and issue `meanwhile` once the player
+    /// handles `Regrouping`.
+    fn leave(r: &mut Rig, room: &str, meanwhile: Option<PlayerCommand>) {
+        let udn = r.link().session.renderer().udn.clone();
+        let (state, tx) = (r.player.shared_state.clone(), r.player.command_sender());
+        let room = room.to_owned();
+        let done = std::thread::spawn(move || upnp::group_room(&udn, &room, false, &state, &tx));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !r.link().is_regrouping() {
+            assert!(Instant::now() < deadline, "never told");
+            r.step(Duration::from_millis(10));
+        }
+        if let Some(cmd) = meanwhile {
+            r.player.process_command(cmd);
+        }
+        while !done.is_finished()
+            || r.player
+                .renderer
+                .as_ref()
+                .is_some_and(|l| l.is_regrouping())
+        {
+            assert!(Instant::now() < deadline, "never answered");
+            r.step(Duration::from_millis(10));
+        }
+        done.join().unwrap().unwrap();
+        r.settle();
+    }
+
+    #[test]
+    fn the_music_goes_on_when_the_room_that_led_leaves() {
+        let (mut r, other) = playing_group("RINCON_GO1", "RINCON_GO2");
+        leave(&mut r, "RINCON_GO1", None);
+        let output = r.player.shared_state.renderer().unwrap();
+        assert_eq!(output.udn, "uuid:RINCON_GO2_MR");
+        assert_eq!(output.name, "RINCON_GO2");
+        assert_eq!(r.state(), PlaybackState::Playing);
+        assert_eq!(other.state.lock().transport, "PLAYING");
+        assert!(r.player.shared_state.position_ms() >= 3_000);
+    }
+
+    /// The new coordinator must honour a pause during regrouping.
+    #[test]
+    fn a_pause_while_the_speakers_regroup_is_kept() {
+        let (mut r, other) = playing_group("RINCON_PA1", "RINCON_PA2");
+        leave(&mut r, "RINCON_PA1", Some(PlayerCommand::Pause));
+        assert_eq!(
+            r.player.shared_state.renderer().unwrap().udn,
+            "uuid:RINCON_PA2_MR"
+        );
+        assert_eq!(r.state(), PlaybackState::Paused);
+        assert!(!other.actions().iter().any(|a| a == "Play"));
+    }
+
+    #[test]
+    fn an_output_picked_while_the_speakers_regroup_is_kept() {
+        let (mut r, other) = playing_group("RINCON_PI1", "RINCON_PI2");
+        leave(&mut r, "RINCON_PI1", Some(PlayerCommand::UseRenderer(None)));
+        assert!(r.player.renderer.is_none());
+        assert!(!other.actions().iter().any(|a| a == "Play"));
+    }
+
+    #[test]
+    fn a_group_is_renamed_as_a_room_leaves_it() {
+        let (mut r, _other) = playing_group("RINCON_NA1", "RINCON_NA2");
+        leave(&mut r, "RINCON_NA2", None);
+        let output = r.player.shared_state.renderer().unwrap();
+        assert_eq!(output.udn, "uuid:RINCON_NA1_MR");
+        assert_eq!(output.name, "RINCON_NA1");
+        assert_eq!(r.state(), PlaybackState::Playing);
+        assert_eq!(r.count("SetAVTransportURI"), 1, "the track plays on");
     }
 
     /// Check that Output reports a connection problem when a firewall blocks

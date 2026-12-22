@@ -3622,6 +3622,38 @@ impl KoanEngine {
         .await
     }
 
+    /// Have `room` join or leave Sonos group `output` on the device in view.
+    /// Local grouping runs off the ordered lane like renderer setup in
+    /// `select_output` because the speakers take a few seconds.
+    pub fn group_room(
+        self: Arc<Self>,
+        output: String,
+        room: String,
+        join: bool,
+    ) -> impl Future<Output = Result<(), KoanError>> + Send + 'static {
+        match koan_core::remote::devices::target() {
+            Some(to) => offload::sequenced(move || {
+                // Only devices that support `GroupRoom` list rooms. Without
+                // an `ack`, older devices ignore the command silently.
+                if !koan_core::remote::devices::lists_rooms(&to, &output) {
+                    return Err(KoanError::Player {
+                        message: "That device cannot group speakers. It may need updating.".into(),
+                    });
+                }
+                self.command_target(
+                    &to,
+                    koan_core::remote::link::LinkCommand::GroupRoom { output, room, join },
+                )
+            })
+            .boxed(),
+            None => offload::offload(move || {
+                koan_core::upnp::group_room(&output, &room, join, &self.state, &self.tx)
+                    .map_err(|message| KoanError::Audio { message })
+            })
+            .boxed(),
+        }
+    }
+
     /// The volume of the renderer the device in view plays to, 0–100.
     pub fn set_output_volume(
         self: Arc<Self>,

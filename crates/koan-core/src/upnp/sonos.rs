@@ -3,12 +3,14 @@
 //! Each player announces a MediaRenderer, but only the coordinator accepts
 //! tracks for the players that follow it. koan uses the household's
 //! `ZoneGroupTopology` to list each group once by room name and open
-//! sessions on its coordinator. koan never groups or ungroups players.
+//! sessions on its coordinator. koan changes groups only on request through
+//! `regroup`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use url::Url;
@@ -339,6 +341,120 @@ pub fn resolve(renderer: Renderer) -> Result<Renderer, String> {
     Ok(lead)
 }
 
+/// Time to wait for the household to confirm regrouping, since the speaker
+/// acknowledges the command first.
+const REGROUPED: Duration = Duration::from_secs(8);
+const ASK_AGAIN: Duration = Duration::from_millis(300);
+
+/// The group after a room joins or leaves.
+#[derive(Debug, PartialEq)]
+pub struct Regrouped {
+    /// The combined room names.
+    pub name: String,
+    /// The new coordinator's renderer if the coordinator changed.
+    pub lead: Option<Renderer>,
+}
+
+/// Have `room` (a player ID) join or leave `renderer`'s group. This blocks
+/// for several round trips until the household confirms the change.
+pub fn regroup(renderer: &Renderer, room: &str, join: bool) -> Result<Regrouped, String> {
+    let said = |e: SoapError| e.to_string();
+    let sonos = renderer
+        .sonos
+        .as_ref()
+        .ok_or_else(|| format!("{} is not a Sonos speaker", renderer.name))?;
+    let before = ask(sonos).map_err(said)?;
+    let group = before
+        .groups
+        .iter()
+        .find(|g| g.has(&sonos.player))
+        .ok_or("That speaker is in no group.")?;
+    if group.has(room) == join {
+        if remember(&before) {
+            crate::signal::engine_changed().bump();
+        }
+        return Ok(Regrouped {
+            name: group.name(),
+            lead: None,
+        });
+    }
+    let from = before
+        .groups
+        .iter()
+        .find(|g| g.rooms.iter().any(|r| r.player == room))
+        .ok_or("Sonos cannot find that room.")?;
+    let player = from
+        .rooms
+        .iter()
+        .find(|r| r.player == room)
+        .expect("found by it above");
+    if !join && group.rooms.len() < 2 {
+        return Err(format!("{} is the only room in its group.", player.name));
+    }
+    let transport = super::discovery::fetch(&player.location)?
+        .ok_or_else(|| format!("{} is not a speaker", player.name))?
+        .av_transport;
+    let tell = |action: &str, args: &[(&str, &str)]| {
+        let mut all = vec![("InstanceID", "0")];
+        all.extend_from_slice(args);
+        soap::call(&soap::client(), &transport, action, &all).map_err(said)
+    };
+    // Leave first, even when joining another group, so a remaining room can
+    // take over as coordinator.
+    if from.rooms.len() > 1 {
+        tell("BecomeCoordinatorOfStandaloneGroup", &[])?;
+    }
+    if join {
+        tell(
+            "SetAVTransportURI",
+            &[
+                ("CurrentURI", &format!("x-rincon:{}", group.coordinator)),
+                ("CurrentURIMetaData", ""),
+            ],
+        )?;
+    }
+    log::info!(
+        "sonos: {} {} {}",
+        player.name,
+        if join { "joins" } else { "leaves" },
+        group.name()
+    );
+
+    // The group is known from here by a room that stays in it.
+    let stays = group
+        .rooms
+        .iter()
+        .find(|r| r.player != room)
+        .map_or(sonos.player.as_str(), |r| r.player.as_str());
+    let deadline = Instant::now() + REGROUPED;
+    loop {
+        // Retry because the speaker may briefly stop answering while it
+        // changes groups.
+        if let Ok(now) = ask(sonos)
+            && let Some(after) = now.groups.iter().find(|g| g.has(stays))
+            && after.has(room) == join
+        {
+            if remember(&now) {
+                crate::signal::engine_changed().bump();
+            }
+            let lead = (after.coordinator != group.coordinator)
+                .then(|| leader(&after.location, after.name()))
+                .transpose()?;
+            return Ok(Regrouped {
+                name: after.name(),
+                lead,
+            });
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "Sonos did not confirm the group change for {}.",
+                player.name
+            ));
+        }
+        thread::sleep(ASK_AGAIN);
+    }
+}
+
 /// Whether a refresh is running and whether new discoveries need another pass.
 #[derive(Default)]
 struct Refresh {
@@ -500,7 +616,78 @@ mod tests {
         // Selecting the follower registered the coordinator.
         assert!(super::super::discovery::find(&lead_renderer.udn).is_some());
     }
+    /// A household of `players` whose speakers regroup as they are told.
+    fn household(players: &[&str], groups: &[&[usize]]) -> Vec<(Arc<FakeRenderer>, Renderer)> {
+        let fakes: Vec<_> = players
+            .iter()
+            .map(|p| {
+                let fake = FakeRenderer::start("", true, false);
+                let renderer = fake.sonos(p, true);
+                (fake, renderer)
+            })
+            .collect();
+        let shared = Arc::new(Mutex::new(
+            groups
+                .iter()
+                .map(|g| {
+                    g.iter()
+                        .map(|i| (players[*i].to_string(), fakes[*i].1.location.to_string()))
+                        .collect()
+                })
+                .collect(),
+        ));
+        for (fake, _) in &fakes {
+            fake.live_in(shared.clone());
+        }
+        fakes
+    }
 
+    fn names(renderer: &Renderer) -> Vec<String> {
+        outputs(vec![renderer.clone()])
+            .into_iter()
+            .flat_map(|(_, rooms)| rooms)
+            .map(|r| r.name)
+            .collect()
+    }
+
+    fn still_led(name: &str) -> Result<Regrouped, String> {
+        Ok(Regrouped {
+            name: name.into(),
+            lead: None,
+        })
+    }
+
+    #[test]
+    fn a_room_joins_and_leaves_a_group() {
+        let h = household(&["RINCON_J1", "RINCON_J2", "RINCON_J3"], &[&[0], &[1, 2]]);
+        // RINCON_J2 leads the group but must leave RINCON_J3 behind.
+        assert_eq!(
+            regroup(&h[0].1, "RINCON_J2", true),
+            still_led("RINCON_J1 + RINCON_J2")
+        );
+        assert_eq!(names(&h[0].1), ["RINCON_J1", "RINCON_J2"]);
+        assert_eq!(names(&h[2].1), ["RINCON_J3"]);
+        // There already: nothing is sent.
+        let sent = h[1].0.actions().len();
+        assert_eq!(
+            regroup(&h[0].1, "RINCON_J2", true),
+            still_led("RINCON_J1 + RINCON_J2")
+        );
+        assert_eq!(h[1].0.actions().len(), sent);
+
+        assert_eq!(regroup(&h[0].1, "RINCON_J2", false), still_led("RINCON_J1"));
+        assert_eq!(names(&h[0].1), ["RINCON_J1"]);
+        let alone = regroup(&h[0].1, "RINCON_J1", false).unwrap_err();
+        assert!(alone.contains("only room"), "{alone}");
+    }
+
+    #[test]
+    fn a_group_its_leader_leaves_is_led_by_another() {
+        let h = household(&["RINCON_L1", "RINCON_L2"], &[&[0, 1]]);
+        let lead = regroup(&h[0].1, "RINCON_L1", false).unwrap().lead.unwrap();
+        assert_eq!(lead.udn, "uuid:RINCON_L2_MR");
+        assert_eq!(lead.name, "RINCON_L2");
+    }
     fn group_of(players: &[&str]) -> Group {
         let location = Url::parse("http://192.0.2.1:1400/d.xml").unwrap();
         Group {

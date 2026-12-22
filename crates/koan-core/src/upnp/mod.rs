@@ -119,6 +119,47 @@ pub fn connect(
         .map_err(|_| "The player has stopped.".to_string())
 }
 
+/// Have Sonos room `room` join or leave the group of renderer `udn`. If the
+/// coordinator leaves the active group, the remaining rooms continue from
+/// the current position. This blocks like `connect` and waits for the
+/// speakers to regroup.
+pub fn group_room(
+    udn: &str,
+    room: &str,
+    join: bool,
+    state: &crate::player::state::SharedPlayerState,
+    player: &crossbeam_channel::Sender<crate::player::commands::PlayerCommand>,
+) -> Result<(), String> {
+    use crate::player::commands::PlayerCommand;
+    let renderer = discovery::find(udn)
+        .ok_or_else(|| "That renderer is no longer on the network.".to_string())?;
+    if state.renderer().is_none_or(|r| r.udn != udn) {
+        return sonos::regroup(&renderer, room, join).map(|_| ());
+    }
+    // The player is told before and after: a speaker stops as it leaves the
+    // group it led, which would read as someone having stopped it, and what
+    // the listener does meanwhile is only known there.
+    let tell = |cmd| {
+        player
+            .send(cmd)
+            .map_err(|_| "The player has stopped.".to_string())
+    };
+    tell(PlayerCommand::Regrouping(udn.to_owned()))?;
+    let done = sonos::regroup(&renderer, room, join).and_then(|now| {
+        let connection = now.lead.map(|lead| open(lead, player)).transpose()?;
+        Ok((now.name, connection.map(Box::new)))
+    });
+    let (result, now) = match done {
+        Ok(now) => (Ok(()), Some(now)),
+        Err(e) => (Err(e), None),
+    };
+    tell(PlayerCommand::Regrouped {
+        udn: udn.to_owned(),
+        now,
+    })?;
+    result
+}
+
 /// How long after launch the renderer used last time is looked for.
 const RESUME_WINDOW: std::time::Duration = std::time::Duration::from_secs(6);
 
