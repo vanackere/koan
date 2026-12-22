@@ -1,0 +1,1 @@
+- **Pick a speaker on Android before playing.** Play on now lists the outputs of the phone, or of the device it controls, under your devices. Before, you could only pick a speaker in Now Playing, which does not open when the queue is empty.

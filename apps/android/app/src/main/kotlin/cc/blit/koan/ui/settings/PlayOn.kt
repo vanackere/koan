@@ -5,7 +5,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -78,8 +80,9 @@ fun PlayOnButton(modifier: Modifier = Modifier, labelled: Boolean = true) {
  * iOS's `ControlPicker` has it: this phone, or another of the account's or the
  * network's. Picking another pauses this one and turns everything into that
  * device's until another is picked. Nothing moves until "Move here", which
- * sends what the device controlled is playing to that row's device. Where the
- * music comes out is Output's (`OutputSheet`).
+ * sends what the device controlled is playing to that row's device. The outputs
+ * of the device in view follow, as in `OutputSheet`. When nothing plays, this
+ * sheet is the only place to pick a speaker.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -144,6 +147,8 @@ fun PlayOnSheet(onDismiss: () -> Unit) {
                     tone = KoanTone.Muted,
                 )
             }
+            Spacer(Modifier.height(KoanSpace.l))
+            DeviceOutputs()
         }
     }
 }
