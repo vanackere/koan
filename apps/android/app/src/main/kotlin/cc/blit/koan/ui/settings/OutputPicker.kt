@@ -18,6 +18,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -56,8 +57,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Where this phone's music comes out, as the Output half of Play on shows it. */
 sealed interface OutputState {
@@ -172,13 +175,18 @@ class OutputPicker(private val engine: suspend () -> KoanEngineInterface, privat
         }
     }
 
-    /** Have `room` join or leave the Sonos group `output`, one room at a time. */
-    fun groupRoom(output: String, room: RoomChoice) {
+    /**
+     * Have `room` join or leave the Sonos group `output`, one room at a time.
+     * The room counts as moving until `shown` returns, when the outputs list it
+     * in its new place. Otherwise, its row would briefly show the old state.
+     */
+    fun groupRoom(output: String, room: RoomChoice, shown: suspend () -> Unit = {}) {
         if (_state.value.regrouping != null) return
         _state.update { it.copy(regrouping = room.id, roomRefused = null) }
         scope.launch {
             try {
                 engine().groupRoom(output, room.id, !room.here)
+                shown()
             } catch (e: KoanException) {
                 _state.update { it.copy(roomRefused = e.describe()) }
             } finally {
@@ -500,12 +508,24 @@ internal fun roomChoices(outputs: OutputsInfo): List<RoomChoice> {
     }.sortedBy { it.name.lowercase() }
 }
 
+/** Whether the outputs list `room` in the active group (`here` is true) or outside it (`here` is false). */
+internal fun placed(outputs: OutputsInfo, room: String, here: Boolean) = roomChoices(outputs).any { it.id == room && it.here == here }
+
+/** How long to wait until the outputs show the new place of a room. */
+private const val SHOWN_MS = 3_000L
+
 /** The rooms of the active Sonos group, ticked, and the rooms that can join it. */
 @Composable
 private fun Rooms(outputs: OutputsInfo, picker: OutputPicker) {
-    val rooms = roomChoices(outputs).ifEmpty { return }
-    val group = (outputs.current as OutputChoice.Renderer).udn
+    val mirror = koanApp().mirror
     val state by picker.state.collectAsStateWithLifecycle()
+    // When the coordinator leaves, the group gets another renderer and may be
+    // missing from the outputs for a moment. Keep showing the last known rooms
+    // meanwhile.
+    var last by remember { mutableStateOf(emptyList<RoomChoice>()) }
+    val rooms = roomChoices(outputs).ifEmpty { if (state.regrouping != null) last else emptyList() }
+    SideEffect { last = rooms }
+    if (rooms.isEmpty()) return
     KoanText("Rooms", inset.padding(top = KoanSpace.m), role = KoanType.Meta, tone = KoanTone.Strong)
     state.roomRefused?.let { KoanText(it, inset.padding(vertical = KoanSpace.s), role = KoanType.Fine, tone = KoanTone.Bad) }
     rooms.forEach { room ->
@@ -514,10 +534,18 @@ private fun Rooms(outputs: OutputsInfo, picker: OutputPicker) {
             KoanIcons.speaker,
             name = room.name,
             detail = if (!moving) room.detail else if (room.here) "Removing…" else "Adding…",
-            selected = room.here,
+            selected = room.here != moving,
             warning = room.busy && !moving,
-            enabled = !room.fixed && state.regrouping == null,
-            onSelect = { picker.groupRoom(group, room) },
+            // Do not disable the rows while another room moves: all rows would
+            // dim, then return to normal.
+            enabled = !room.fixed || moving,
+            onSelect = {
+                (outputs.current as? OutputChoice.Renderer)?.let { group ->
+                    picker.groupRoom(group.udn, room) {
+                        withTimeoutOrNull(SHOWN_MS) { mirror.outputs.first { it != null && placed(it, room.id, !room.here) } }
+                    }
+                }
+            },
         )
     }
 }
