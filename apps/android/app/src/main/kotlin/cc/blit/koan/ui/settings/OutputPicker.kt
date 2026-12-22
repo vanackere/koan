@@ -97,6 +97,10 @@ data class OutputPickerState(
     val searching: Boolean = false,
     /** Why the controlled device did not take the output picked. */
     val refused: String? = null,
+    /** The id of the Sonos room that is joining or leaving a group. The speakers take a few seconds to do this. */
+    val regrouping: String? = null,
+    /** Why the last room did not join or leave. */
+    val roomRefused: String? = null,
 )
 
 /**
@@ -164,6 +168,21 @@ class OutputPicker(private val engine: suspend () -> KoanEngineInterface, privat
                 engine().setOutputPreset(device, profile)
             } catch (e: KoanException) {
                 _state.update { it.copy(refused = e.describe()) }
+            }
+        }
+    }
+
+    /** Have `room` join or leave the Sonos group `output`, one room at a time. */
+    fun groupRoom(output: String, room: RoomChoice) {
+        if (_state.value.regrouping != null) return
+        _state.update { it.copy(regrouping = room.id, roomRefused = null) }
+        scope.launch {
+            try {
+                engine().groupRoom(output, room.id, !room.here)
+            } catch (e: KoanException) {
+                _state.update { it.copy(roomRefused = e.describe()) }
+            } finally {
+                _state.update { it.copy(regrouping = null) }
             }
         }
     }
@@ -369,6 +388,7 @@ private fun ControlledOutputs(picker: OutputPicker, outputs: OutputsInfo, platfo
             )
         }
         RendererVolume(outputs, picker)
+        Rooms(outputs, picker)
     }
 }
 
@@ -407,7 +427,10 @@ private fun OwnOutputs(picker: OutputPicker, outputs: OutputsInfo?, renderer: Re
                 trailing = outputs?.let { presetsFor(r, it, picker) },
             )
         }
-        outputs?.let { RendererVolume(it, picker) }
+        outputs?.let {
+            RendererVolume(it, picker)
+            Rooms(it, picker)
+        }
         when {
             // Discovery is refused: neither devices nor renderers can be found.
             blocked -> LocalNetworkBlocked()
@@ -446,6 +469,59 @@ internal fun rendererDetail(r: OutputInfo, output: OutputState): String {
     }
 }
 
+/** A Sonos room, and whether it is in the active group (`here`). */
+data class RoomChoice(val id: String, val name: String, val here: Boolean, val detail: String, val busy: Boolean, val fixed: Boolean)
+
+/**
+ * Every Sonos room, sorted by name, to add to the active group or remove from
+ * it. Empty unless the output is a Sonos group.
+ */
+internal fun roomChoices(outputs: OutputsInfo): List<RoomChoice> {
+    val udn = (outputs.current as? OutputChoice.Renderer)?.udn
+    val group = outputs.renderers.firstOrNull { it.id == udn && it.rooms.isNotEmpty() } ?: return emptyList()
+    return outputs.renderers.flatMap { of ->
+        val here = of.id == group.id
+        of.rooms.map { room ->
+            RoomChoice(
+                room.id,
+                room.name,
+                here,
+                detail = when {
+                    here -> "Playing here"
+                    of.busy -> "In use by something else. Adding it takes over."
+                    of.rooms.size > 1 -> "Grouped as ${of.name}"
+                    else -> "Not playing here"
+                },
+                busy = !here && of.busy,
+                // The only room of a group cannot leave it.
+                fixed = here && of.rooms.size == 1,
+            )
+        }
+    }.sortedBy { it.name.lowercase() }
+}
+
+/** The rooms of the active Sonos group, ticked, and the rooms that can join it. */
+@Composable
+private fun Rooms(outputs: OutputsInfo, picker: OutputPicker) {
+    val rooms = roomChoices(outputs).ifEmpty { return }
+    val group = (outputs.current as OutputChoice.Renderer).udn
+    val state by picker.state.collectAsStateWithLifecycle()
+    KoanText("Rooms", inset.padding(top = KoanSpace.m), role = KoanType.Meta, tone = KoanTone.Strong)
+    state.roomRefused?.let { KoanText(it, inset.padding(vertical = KoanSpace.s), role = KoanType.Fine, tone = KoanTone.Bad) }
+    rooms.forEach { room ->
+        val moving = state.regrouping == room.id
+        OutputRow(
+            KoanIcons.speaker,
+            name = room.name,
+            detail = if (!moving) room.detail else if (room.here) "Removing…" else "Adding…",
+            selected = room.here,
+            warning = room.busy && !moving,
+            enabled = !room.fixed && state.regrouping == null,
+            onSelect = { picker.groupRoom(group, room) },
+        )
+    }
+}
+
 /** The local network permission refused, with the way to the setting, as the Devices page has it. */
 @Composable
 internal fun LocalNetworkBlocked() {
@@ -481,10 +557,11 @@ private fun OutputRow(
     onSelect: () -> Unit,
     warning: Boolean = false,
     reach: Int? = null,
+    enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(inset.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        KoanButton(onSelect, Modifier.weight(1f), kind = KoanButtonKind.Card) {
+        KoanButton(onSelect, Modifier.weight(1f), kind = KoanButtonKind.Card, enabled = enabled) {
             Row(
                 Modifier.fillMaxWidth().padding(vertical = KoanSpace.s),
                 horizontalArrangement = Arrangement.spacedBy(KoanSpace.m),

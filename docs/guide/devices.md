@@ -414,7 +414,8 @@ one to remove it. The remaining rooms keep playing. kōan outlines rooms
 playing together and marks them "in sync". Each has its own volume slider.
 The slider under All rooms sets the group volume.
 
-Other apps list one entry per group, such as `Kitchen + Bathroom`.
+Other apps list one entry per group, such as `Kitchen + Bathroom`. On Android,
+choose a room under the active group to add or remove it.
 
 - **Stereo files up to 48 kHz and 24 bits** play unchanged in FLAC, ALAC,
   AAC, MP3 and Ogg Vorbis. WAV, AIFF and all S1 playback stop at 16 bits.

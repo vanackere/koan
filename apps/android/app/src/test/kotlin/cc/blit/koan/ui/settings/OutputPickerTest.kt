@@ -3,6 +3,7 @@ package cc.blit.koan.ui.settings
 import cc.blit.koan.ffi.KoanException
 import cc.blit.koan.ffi.OutputChoice
 import cc.blit.koan.ffi.OutputInfo
+import cc.blit.koan.ffi.OutputRoom
 import cc.blit.koan.ffi.OutputsInfo
 import cc.blit.koan.ffi.RendererOutput
 import kotlinx.coroutines.CompletableDeferred
@@ -129,6 +130,43 @@ class OutputPickerTest {
         assertEquals("Scarlett 4i4 USB", outputLabel(mac.copy(current = OutputChoice.Device("Scarlett 4i4 USB"))))
         assertTrue(canChooseOutput(mac, controlling = true))
         assertFalse("not yet published", canChooseOutput(own, controlling = true))
+    }
+
+    private val kitchen = OutputInfo("uuid:k", "Kitchen", "upnp", "Sonos One", false, null, false, listOf(OutputRoom("K", "Kitchen")))
+    private val upstairs = OutputInfo("uuid:b", "Study + Bath", "upnp", "Sonos One", false, null, false, listOf(OutputRoom("S", "Study"), OutputRoom("B", "Bath")))
+
+    @Test fun roomsAreOfferedWhileASonosGroupPlays() {
+        assertEquals(emptyList<RoomChoice>(), roomChoices(outputs(OutputChoice.Default, kitchen, upstairs)))
+        assertEquals("not a Sonos group", emptyList<RoomChoice>(), roomChoices(outputs(OutputChoice.Renderer("uuid:amp"), amp, kitchen)))
+
+        val rooms = roomChoices(outputs(OutputChoice.Renderer("uuid:k"), amp, kitchen, upstairs))
+        assertEquals(listOf("Bath", "Kitchen", "Study"), rooms.map { it.name })
+        assertEquals(listOf("Grouped as Study + Bath", "Playing here", "Grouped as Study + Bath"), rooms.map { it.detail })
+        assertEquals("the last room has no group to leave", listOf(false, true, false), rooms.map { it.fixed })
+
+        val taken = roomChoices(outputs(OutputChoice.Renderer("uuid:b"), kitchen.copy(busy = true), upstairs)).first { it.name == "Kitchen" }
+        assertTrue(taken.busy)
+        assertEquals("In use by something else. Adding it takes over.", taken.detail)
+    }
+
+    @Test fun aRoomJoinsOrLeavesOneAtATimeAndARefusalIsShown() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val picker = OutputPicker({ gate.await(); fake.engine }, this)
+        val (bath, _, study) = roomChoices(outputs(OutputChoice.Renderer("uuid:k"), kitchen, upstairs))
+        picker.groupRoom("uuid:k", bath)
+        picker.groupRoom("uuid:k", study)
+        assertEquals("B", picker.state.value.regrouping)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf(listOf<Any?>("uuid:k", "B", true)), fake.called("groupRoom"))
+        assertNull(picker.state.value.regrouping)
+
+        fake.answers["groupRoom"] = { throw KoanException.Remote("Bath is not answering.") }
+        picker.groupRoom("uuid:k", bath.copy(here = true))
+        advanceUntilIdle()
+        assertEquals(listOf<Any?>("uuid:k", "B", false), fake.called("groupRoom").last())
+        assertEquals("Bath is not answering.", picker.state.value.roomRefused)
+        assertNull(picker.state.value.regrouping)
     }
 
     @Test fun eachRendererSaysWhatItIs() {
