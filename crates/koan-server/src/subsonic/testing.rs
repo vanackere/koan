@@ -37,6 +37,7 @@ pub(super) fn test_state() -> (Arc<AppState>, tempfile::TempDir) {
         stop: Default::default(),
         links: Default::default(),
         host_key: None,
+        media: Default::default(),
     });
     (state, dir)
 }

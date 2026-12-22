@@ -108,6 +108,10 @@ pub const ARTIST_INFO: &str = "koanArtistInfo";
 /// sync fetches that rather than walking every album and song. See
 /// `remote::sync::sync_changes`.
 pub const CHANGES: &str = "koanChanges";
+/// A URL for one track that a speaker can fetch without signing in.
+/// `/rest/koanMediaUrl` issues it and `/rest/koanRevokeMediaUrl` revokes it.
+/// See `crate::remote::media`.
+pub const MEDIA_URL: &str = "koanMediaUrl";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerProfile {

@@ -56,6 +56,7 @@ tags! {
     KoanHistory = "koanHistory",
     KoanImage = "koanImage",
     KoanImageCredit = "koanImageCredit",
+    KoanMediaUrl = "koanMediaUrl",
     KoanScrobbling = "koanScrobbling",
     LargeImageUrl = "largeImageUrl",
     License = "license",

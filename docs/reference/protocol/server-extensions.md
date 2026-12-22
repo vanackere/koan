@@ -208,6 +208,21 @@ Everything in one answer is read from the library at one moment. A client:
 
 A cover replaced without any other change is not named. Covers are fetched and kept by id, apart from the library.
 
+### `koanMediaUrl`
+
+An address of one track, for a speaker that fetches what it plays and cannot sign in. A `stream` URL would hand it the account's credentials.
+
+| Endpoint | Parameters | Answer |
+|----------|------------|--------|
+| `POST koanMediaUrl` | track `id` | `koanMediaUrl` with `path`, `coverPath` and `contentType`, or error 70 if the server has no file for the track |
+| `POST koanRevokeMediaUrl` | `path` from `koanMediaUrl` | empty, even for an invalid URL |
+
+`path` is `/rest/koanMedia/<token>.<suffix>`. The client appends it to `serverUrl` from `ping` if available because the speaker may not reach the address the client uses. `path` serves the original file without sign-in and supports byte ranges, while `coverPath` serves the cover.
+
+The 128-bit random token grants access only to that track and its cover. The server returns 404 after 12 hours, a restart, URL or key revocation, or a password or role change. Each account holds up to 64 URLs. A new URL at the limit replaces the oldest.
+
+For Sonos playback, the client requests one URL per track and revokes it when the speaker moves on. The device serves the track if the speaker cannot play from the server, the server has no file for it or the device has its own copy.
+
 ### `koanCovers`
 
 Many records' covers in one request, for a client keeping a library's covers on the device ahead of time. A cover fetched with `getCoverArt` costs a round trip each; this one costs a round trip per two hundred, and the server answers from the covers it has already made, reading files and decoding nothing.

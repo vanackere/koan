@@ -1461,6 +1461,39 @@ impl SubsonicClient {
             .ok_or(SubsonicError::BadResponse)
     }
 
+    // -- Speakers: koan servers offering `koanMediaUrl` --
+
+    /// Request a URL for a speaker to fetch `track_id`.
+    pub fn koan_media_url(&self, track_id: &str) -> Result<KoanMediaUrl, SubsonicError> {
+        self.post_impatiently("koanMediaUrl", ("id", track_id))?
+            .koan_media_url
+            .ok_or(SubsonicError::BadResponse)
+    }
+
+    /// Revoke a URL by its `path` from `koan_media_url`.
+    pub fn koan_revoke_media_url(&self, path: &str) -> Result<(), SubsonicError> {
+        self.post_impatiently("koanRevokeMediaUrl", ("path", path))
+            .map(|_| ())
+    }
+
+    /// A POST with a `media::PATIENCE` timeout.
+    fn post_impatiently(
+        &self,
+        endpoint: &str,
+        (name, value): (&str, &str),
+    ) -> Result<SubsonicResponse, SubsonicError> {
+        let mut params = self.auth_params()?;
+        params.insert(name.into(), value.into());
+        let resp: SubsonicResponseWrapper = self
+            .http()
+            .post(format!("{}/rest/{endpoint}", self.auth.base_url))
+            .form(&params)
+            .timeout(super::media::PATIENCE)
+            .send()?
+            .json()?;
+        resp.subsonic_response.ok()
+    }
+
     // -- Artist info: koan servers offering `koanArtistInfo` --
 
     /// An artist's biography and photograph as the server resolved them.
@@ -1729,6 +1762,7 @@ struct SubsonicResponse {
     play_queue_by_index: Option<SavedPlayQueue>,
     koan_command: Option<crate::remote::acks::AckOutcome>,
     koan_scrobbling: Option<KoanScrobbling>,
+    koan_media_url: Option<KoanMediaUrl>,
     koan_dsp_profiles: Option<KoanDspProfiles>,
     koan_dsp_saved: Option<KoanDspSaved>,
     koan_dsp_deleted: Option<KoanDspDeleted>,
@@ -1843,6 +1877,25 @@ pub struct KoanDspSaved {
 #[derive(Debug, Clone, Deserialize)]
 pub struct KoanDspMissing {
     pub sha256: String,
+}
+
+/// Where a speaker can fetch one track (`koanMediaUrl`), relative to the
+/// server.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KoanMediaUrl {
+    pub path: String,
+    pub cover_path: String,
+    pub content_type: String,
+}
+
+/// The paths fetch the track for anyone who holds them.
+impl std::fmt::Debug for KoanMediaUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KoanMediaUrl")
+            .field("content_type", &self.content_type)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The services a koan server forwards the account's plays to

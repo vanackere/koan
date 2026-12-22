@@ -113,6 +113,7 @@ const EXTENSIONS: &[(&str, &[i64])] = &[
     (koan_core::remote::profile::COVERS, &[1]),
     (koan_core::remote::profile::ARTIST_INFO, &[1]),
     (koan_core::remote::profile::CHANGES, &[1]),
+    (koan_core::remote::profile::MEDIA_URL, &[1]),
 ];
 
 /// Articles clients strip when sorting the artist index. Every real server
@@ -158,6 +159,8 @@ struct AppState {
     /// An embedded server's key for the app hosting it: signs in as the first
     /// admin. See `ApiServer::host_key`.
     host_key: Option<String>,
+    /// The addresses speakers fetch tracks from.
+    media: MediaUrls,
 }
 
 /// When the library last changed, as far as this process has seen.
@@ -410,6 +413,11 @@ fn register_subsonic_routes(router: axum::Router<Arc<AppState>>) -> axum::Router
         // Streaming + media
         .route("/rest/stream", get(stream).post(stream))
         .route("/rest/stream.view", get(stream).post(stream))
+        // koan's per-track URLs for speakers.
+        .route("/rest/koanMediaUrl", post(koan_media_url))
+        .route("/rest/koanRevokeMediaUrl", post(koan_revoke_media_url))
+        .route("/rest/koanMedia/{name}", get(koan_media))
+        .route("/rest/koanMedia/{name}/cover", get(koan_media_cover))
         // `download` is the untranscoded original, which is all `stream` ever
         // serves here. koan's own download queue fetches through it.
         .route("/rest/download", get(download).post(download))
@@ -649,6 +657,7 @@ pub fn subsonic_router(
         stop: stop.clone(),
         links,
         host_key,
+        media: Default::default(),
     });
     spawn_key_publisher(state.pool.clone(), stop);
 
