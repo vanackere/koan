@@ -325,6 +325,9 @@ pub fn regroup(renderer: &Renderer, room: &str, join: bool) -> Result<Regrouped,
     crate::signal::engine_changed().bump();
     let now = now.map_err(|e| e.to_string())?;
     find_missing(&household);
+    if !join {
+        super::discovery::left_group(room);
+    }
     Regrouped::since(&before, &now)
 }
 

@@ -336,11 +336,13 @@ fn ask_known() {
     }
 }
 
-/// Ask `renderer` whether it is busy. An answer renews it.
+/// Ask `renderer` whether it is busy. An answer renews it. One with a session
+/// open is playing for us.
 pub(super) fn ask_busy(renderer: &Renderer) {
     let Some(busy) = takes_over(renderer) else {
         return;
     };
+    let busy = busy && !with_sessions().contains(&renderer.udn);
     let changed = with(|s| {
         s.renderers.get_mut(&renderer.udn).is_some_and(|k| {
             let back = k.renew(Instant::now());
@@ -473,9 +475,26 @@ static GONE_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// Run `f` when the renderer `udn` says goodbye. Returns a handle for
 /// `forget_gone`.
 pub(crate) fn on_gone(udn: &str, f: impl Fn() + Send + 'static) -> u64 {
+    // kōan is taking the renderer over, so it is no longer in use by another
+    // app.
+    set_free(|r| r.udn == udn);
     let id = GONE_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     GONE.lock().push((id, udn.to_string(), Box::new(f)));
     id
+}
+
+/// Mark the Sonos player `player` as free after it left its group. Leaving
+/// stops the player. Until then, it reported the state of the group.
+pub(crate) fn left_group(player: &str) {
+    set_free(|r| r.sonos.as_ref().is_some_and(|s| s.player == player));
+}
+
+fn set_free(which: impl Fn(&Renderer) -> bool) {
+    with(|s| {
+        for known in s.renderers.values_mut().filter(|k| which(&k.renderer)) {
+            known.busy = false;
+        }
+    });
 }
 
 pub(crate) fn forget_gone(id: u64) {
@@ -905,7 +924,42 @@ mod tests {
     }
 
     /// A Sonos speaker keeps its last queue paused indefinitely, so kōan marks
-    /// it as in use only while it plays.
+    /// it as in use only while it plays. The renderer is checked while it plays
+    /// music from kōan, and just after.
+    #[test]
+    fn a_renderer_playing_for_us_is_not_busy() {
+        let fake = super::super::fake::FakeRenderer::start("", false, false);
+        let renderer = Renderer {
+            udn: "uuid:ours".into(),
+            ..fake.renderer()
+        };
+        fake.play_foreign("http://phone/track.flac");
+        remember(renderer.clone(), Duration::from_secs(60));
+        ask_busy(&renderer);
+        assert!(busy("uuid:ours"));
+
+        let session = on_gone("uuid:ours", || ());
+        assert!(!busy("uuid:ours"));
+        ask_busy(&renderer);
+        assert!(!busy("uuid:ours"));
+        forget_gone(session);
+        ask_busy(&renderer);
+        assert!(busy("uuid:ours"));
+    }
+
+    /// A member of a group reports the playback state of the group.
+    #[test]
+    fn a_room_that_left_its_group_is_not_busy() {
+        let fake = super::super::fake::FakeRenderer::start("", false, false);
+        let room = fake.sonos("RINCON_LEFT", true);
+        fake.play_foreign("x-rincon:RINCON_LEADER");
+        remember(room.clone(), Duration::from_secs(60));
+        ask_busy(&room);
+        assert!(busy(&room.udn));
+        left_group("RINCON_LEFT");
+        assert!(!busy(&room.udn));
+    }
+
     #[test]
     fn a_paused_sonos_speaker_is_not_busy() {
         let fake = super::super::fake::FakeRenderer::start("", true, false);
