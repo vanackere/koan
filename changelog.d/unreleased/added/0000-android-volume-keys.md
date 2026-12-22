@@ -1,0 +1,1 @@
+- **Volume keys on Android set the speaker's volume.** When the phone, or the device it controls, plays on a UPnP renderer, the phone's volume keys set the volume of that renderer. This also works with the screen off.
