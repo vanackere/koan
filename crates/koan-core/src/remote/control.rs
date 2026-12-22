@@ -408,6 +408,9 @@ pub fn apply(
             Ok(())
         }
         LinkCommand::SetRendererVolume { volume } => send(PlayerCommand::SetRendererVolume(volume)),
+        LinkCommand::GroupRoom { output, room, join } => {
+            crate::upnp::group_room(&output, &room, join, state, tx)
+        }
         LinkCommand::SetPreset { device, profile } => {
             crate::remote::outputs::set_preset(&device, profile.as_deref(), tx)
         }
@@ -867,6 +870,8 @@ pub fn to_link(cmd: PlayerCommand) -> Result<Routed, String> {
         | PlayerCommand::UseRenderer(_)
         | PlayerCommand::ResumeRenderer(_)
         | PlayerCommand::ResumeRendererMissed
+        | PlayerCommand::Regrouping(_)
+        | PlayerCommand::Regrouped { .. }
         | PlayerCommand::ReleaseRenderer(_)
         | PlayerCommand::SetRendererVolume(_)
         | PlayerCommand::RestorePlayMode(_)

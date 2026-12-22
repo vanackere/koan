@@ -63,6 +63,19 @@ pub struct LinkOutput {
     /// is neither this nor a preset.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unsaved: bool,
+    /// Sonos group members, coordinator first, or none for other outputs.
+    /// `groupRoom` moves a room between groups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rooms: Vec<LinkRoom>,
+}
+
+/// A room of a Sonos group.
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkRoom {
+    pub id: String,
+    pub name: String,
 }
 
 /// An output to play through.
@@ -199,10 +212,17 @@ fn device_outputs(devices: &[(String, String)], dsp: &crate::config::DspConfig) 
 pub fn local(state: &SharedPlayerState) -> LinkOutputs {
     let cfg = Config::cached();
     let devices = device_outputs(DEVICES.lock().get_or_insert_with(list_devices), &cfg.dsp);
-    let renderers = crate::upnp::discovery::renderers()
+    let renderers = crate::upnp::discovery::outputs()
         .into_iter()
-        .map(|r| {
+        .map(|(r, rooms)| {
             let (preset, unsaved) = preset(&cfg.dsp, r.device_name());
+            let rooms = rooms
+                .into_iter()
+                .map(|room| LinkRoom {
+                    id: room.player,
+                    name: room.name,
+                })
+                .collect();
             LinkOutput {
                 preset,
                 unsaved,
@@ -216,6 +236,7 @@ pub fn local(state: &SharedPlayerState) -> LinkOutputs {
                 id: r.udn,
                 name: r.name,
                 kind: "upnp".into(),
+                rooms,
             }
         })
         .collect();
@@ -383,6 +404,11 @@ mod tests {
                 profile: None,
             },
             LinkCommand::RefreshOutputs,
+            LinkCommand::GroupRoom {
+                output: "uuid:RINCON_A_MR".into(),
+                room: "RINCON_B".into(),
+                join: true,
+            },
         ] {
             assert!(!cmd.allowed_nearby(), "{cmd:?}");
         }

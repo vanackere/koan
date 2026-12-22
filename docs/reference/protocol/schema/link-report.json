@@ -728,6 +728,30 @@
         },
         {
           "properties": {
+            "join": {
+              "type": "boolean"
+            },
+            "output": {
+              "type": "string"
+            },
+            "room": {
+              "type": "string"
+            },
+            "type": {
+              "const": "groupRoom",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "output",
+            "room",
+            "join"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
             "device": {
               "type": "string"
             },
@@ -999,6 +1023,12 @@
             "null"
           ]
         },
+        "rooms": {
+          "items": {
+            "$ref": "#/$defs/LinkRoom"
+          },
+          "type": "array"
+        },
         "unsaved": {
           "type": "boolean"
         }
@@ -1093,6 +1123,21 @@
         "title",
         "artist",
         "current"
+      ],
+      "type": "object"
+    },
+    "LinkRoom": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name"
       ],
       "type": "object"
     },

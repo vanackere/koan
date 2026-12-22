@@ -36,7 +36,7 @@ use koan_runtime::{
     DspTuningEntry, EntryStatus, FuzzyMatch, Gathered, HeldInfo, ImportSummary, InfoField, Invite,
     InviteTo, KoanError, LibraryFolder, LyricLine, Lyrics, Metamuse, MixerEncoding, MixerFormat,
     MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying, OrganizeEntry,
-    OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait, OutputsInfo,
+    OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputRoom, OutputWait, OutputsInfo,
     OwedDownloads, PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome,
     PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem,
     QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput,
@@ -1802,6 +1802,17 @@ impl KoanEngine {
         self.0.clone().refresh_controlled_outputs().await
     }
 
+    /// Have `room` join or leave Sonos group `output` on the device in view.
+    /// The speakers take a few seconds to regroup.
+    pub async fn group_room(
+        self: Arc<Self>,
+        output: String,
+        room: String,
+        join: bool,
+    ) -> Result<(), KoanError> {
+        self.0.clone().group_room(output, room, join).await
+    }
+
     /// The volume of the renderer the device in view plays to, 0–100.
     pub async fn set_output_volume(self: Arc<Self>, volume: u8) -> Result<(), KoanError> {
         self.0.clone().set_output_volume(volume).await
@@ -3142,16 +3153,16 @@ mod serve {
         EntryStatus, FuzzyMatch, Gathered, HeldInfo, ImportSummary, InfoField, Invite, InviteTo,
         KoanError, LibraryFolder, LyricLine, Lyrics, Metamuse, MixerEncoding, MixerFormat,
         MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying, OrganizeEntry,
-        OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait, OutputsInfo,
-        PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome, PlayHistoryEntry,
-        PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem, QueueLock,
-        RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput, RepeatMode,
-        Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection, SearchKind,
-        ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share, ShareStatus,
-        Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, SquigHit, Stars, StateSlice,
-        Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary, TailscaleStatus, TopShelf,
-        TopShelfRecord, Track, TrackBrowseSort, TrackDetails, TrackListing, TrackSet, TrackSource,
-        Transfer, TransferFigure, TransferState, TxtEntry, VizLevels,
+        OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputRoom, OutputWait,
+        OutputsInfo, PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome,
+        PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem,
+        QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput,
+        RepeatMode, Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection,
+        SearchKind, ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share,
+        ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, SquigHit, Stars,
+        StateSlice, Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary, TailscaleStatus,
+        TopShelf, TopShelfRecord, Track, TrackBrowseSort, TrackDetails, TrackListing, TrackSet,
+        TrackSource, Transfer, TransferFigure, TransferState, TxtEntry, VizLevels,
     };
 
     /// Where the library is being served, while it is.
@@ -3311,16 +3322,16 @@ mod state {
         EntryStatus, FuzzyMatch, Gathered, HeldInfo, ImportSummary, InfoField, Invite, InviteTo,
         KoanError, LibraryFolder, LyricLine, Lyrics, Metamuse, MixerEncoding, MixerFormat,
         MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying, OrganizeEntry,
-        OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait, OutputsInfo,
-        PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome, PlayHistoryEntry,
-        PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem, QueueLock,
-        RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput, RepeatMode,
-        Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection, SearchKind,
-        ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share, ShareStatus,
-        Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, SquigHit, Stars, StateSlice,
-        Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary, TailscaleStatus, TopShelf,
-        TopShelfRecord, Track, TrackBrowseSort, TrackDetails, TrackListing, TrackSet, TrackSource,
-        Transfer, TransferFigure, TransferState, TxtEntry, VizLevels,
+        OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputRoom, OutputWait,
+        OutputsInfo, PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome,
+        PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem,
+        QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput,
+        RepeatMode, Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection,
+        SearchKind, ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share,
+        ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, SquigHit, Stars,
+        StateSlice, Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary, TailscaleStatus,
+        TopShelf, TopShelfRecord, Track, TrackBrowseSort, TrackDetails, TrackListing, TrackSet,
+        TrackSource, Transfer, TransferFigure, TransferState, TxtEntry, VizLevels,
     };
 
     /// One slice of engine state, whole.
@@ -3486,16 +3497,17 @@ mod types {
         EntryStatus, FuzzyMatch, Gathered, HeldInfo, ImportSummary, InfoField, Invite, InviteTo,
         KoanError, LibraryFolder, LyricLine, Lyrics, Metamuse, MixerEncoding, MixerFormat,
         MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying, OrganizeEntry,
-        OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait, OutputsInfo,
-        OwedDownloads, PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome,
-        PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem,
-        QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput,
-        RepeatMode, Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection,
-        SearchKind, ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share,
-        ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, SquigHit, Stars,
-        StateSlice, Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary, TailscaleStatus,
-        TopShelf, TopShelfRecord, Track, TrackBrowseSort, TrackDetails, TrackListing, TrackSet,
-        TrackSource, Transfer, TransferFigure, TransferState, TxtEntry, VizLevels, WaitingDownload,
+        OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputRoom, OutputWait,
+        OutputsInfo, OwedDownloads, PairingCode, PairingInfo, PairingLink, Picture, Placement,
+        PlanOutcome, PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode,
+        QueueItem, QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo,
+        RendererOutput, RepeatMode, Review, RunRole, SavedMarks, SavedShare, ScanSummary,
+        ScrobblingConnection, SearchKind, ServerAccount, ServerExtension, ServerQueue,
+        ServerStanding, Settings, Share, ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState,
+        SleepTimer, SquigHit, Stars, StateSlice, Stats, StreamFormat, SyncPhase, SyncProgress,
+        SyncSummary, TailscaleStatus, TopShelf, TopShelfRecord, Track, TrackBrowseSort,
+        TrackDetails, TrackListing, TrackSet, TrackSource, Transfer, TransferFigure, TransferState,
+        TxtEntry, VizLevels, WaitingDownload,
     };
 
     #[uniffi::remote(Enum)]
@@ -5460,6 +5472,17 @@ mod types {
         pub preset: Option<String>,
         /// Its EQ is no preset as saved; with no preset and not this, it is flat.
         pub unsaved: bool,
+        /// Sonos group members, coordinator first, or none for other outputs.
+        /// `group_room` moves a room between groups.
+        #[uniffi(default)]
+        pub rooms: Vec<OutputRoom>,
+    }
+
+    /// A room of a Sonos group.
+    #[uniffi::remote(Record)]
+    pub struct OutputRoom {
+        pub id: String,
+        pub name: String,
     }
 
     /// An output to play through.

@@ -654,6 +654,7 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
         ));
     }
     let mut playing = None;
+    let mut group = None;
     for renderer in &outputs.renderers {
         let id = OutputChoice::Renderer {
             udn: renderer.id.clone(),
@@ -691,6 +692,7 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
         ));
         if chosen {
             playing = Some(renderer.name.clone());
+            group = Some(renderer).filter(|r| !r.rooms.is_empty());
         }
     }
     if here && view.blocked && outputs.renderers.is_empty() {
@@ -720,6 +722,9 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
                 .into_any_element()
         });
     }
+    if let Some(group) = group {
+        menu = rooms_menu(menu, group, &outputs.renderers);
+    }
     if here {
         menu = menu.note(match &view.processed {
             Some(profile) => format!(
@@ -727,6 +732,52 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
             ),
             None => format!("{name} plays the original files. ReplayGain and fades don't apply."),
         });
+    }
+    menu
+}
+
+/// List Sonos rooms under the active group and tick its members. Clicking a
+/// room adds or removes it. For other groups, a takeover warning takes
+/// precedence over the group name.
+fn rooms_menu(
+    menu: ThemeMenu,
+    group: &koan_runtime::OutputInfo,
+    renderers: &[koan_runtime::OutputInfo],
+) -> ThemeMenu {
+    let mut rooms: Vec<_> = renderers
+        .iter()
+        .flat_map(|r| r.rooms.iter().map(move |room| (r, room)))
+        .collect();
+    rooms.sort_by_key(|(_, room)| room.name.to_lowercase());
+    let mut menu = menu.section("rooms");
+    for (of, room) in rooms {
+        let here = of.id == group.id;
+        let detail = if here {
+            "playing here".to_owned()
+        } else if of.busy {
+            "in use by something else; adding it takes over".to_owned()
+        } else if of.rooms.len() > 1 {
+            format!("grouped as {}", of.name)
+        } else {
+            "not playing here".to_owned()
+        };
+        let (output, id) = (group.id.clone(), room.id.clone());
+        menu = menu.item(
+            MenuEntry::data(room.name.clone())
+                .icon(Icon::Speaker)
+                .rich(detail)
+                .warns(!here && of.busy)
+                .checked(here)
+                // The only room of a group cannot leave it.
+                .disabled(here && group.rooms.len() == 1)
+                .stays_open()
+                .on_click(move |_, _, cx| {
+                    let (output, id) = (output.clone(), id.clone());
+                    command(cx, "group speakers", move |e| {
+                        e.group_room(output, id, !here)
+                    });
+                }),
+        );
     }
     menu
 }

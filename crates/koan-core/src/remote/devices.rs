@@ -2169,6 +2169,20 @@ pub fn last_report(id: &str) -> Option<LinkState> {
     with(|s| reported(s, id).map(|(state, _)| state.clone()))
 }
 
+/// Whether the last report from `id` lists rooms for `output`. Only devices
+/// that support `GroupRoom` list rooms.
+pub fn lists_rooms(id: &str, output: &str) -> bool {
+    with(|s| {
+        reported(s, id)
+            .and_then(|(state, _)| state.outputs.as_ref())
+            .is_some_and(|o| {
+                o.renderers
+                    .iter()
+                    .any(|r| r.id == output && !r.rooms.is_empty())
+            })
+    })
+}
+
 /// Wait up to `within` for `id` to report `track_id` as its current track
 /// in a queue it did not have before: `before` is `last_report` from just
 /// before asking. Sending a command only queues it: on a socket that may

@@ -3211,6 +3211,16 @@ pub struct OutputInfo {
     pub preset: Option<String>,
     /// Its EQ is no preset as saved; with no preset and not this, it is flat.
     pub unsaved: bool,
+    /// Sonos group members, coordinator first, or none for other outputs.
+    /// `group_room` moves a room between groups.
+    pub rooms: Vec<OutputRoom>,
+}
+
+/// A room of a Sonos group.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutputRoom {
+    pub id: String,
+    pub name: String,
 }
 
 /// An output to play through.
@@ -3257,6 +3267,14 @@ impl OutputsInfo {
             busy: o.busy,
             preset: o.preset,
             unsaved: o.unsaved,
+            rooms: o
+                .rooms
+                .into_iter()
+                .map(|r| OutputRoom {
+                    id: r.id,
+                    name: r.name,
+                })
+                .collect(),
         };
         Self {
             owner,

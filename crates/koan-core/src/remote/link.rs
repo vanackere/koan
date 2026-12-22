@@ -213,6 +213,12 @@ pub enum LinkCommand {
         #[cfg_attr(test, schemars(range(max = 100)))]
         volume: u8,
     },
+    /// Have Sonos room `room` join or leave the group for renderer `output`.
+    GroupRoom {
+        output: String,
+        room: String,
+        join: bool,
+    },
     /// Play the output `device` through the DSP profile `profile`, or
     /// untouched with `None`. A renderer is named by its UDN.
     SetPreset {
@@ -281,6 +287,7 @@ impl LinkCommand {
             | Self::SetOutput { .. }
             | Self::RefreshOutputs
             | Self::SetRendererVolume { .. }
+            | Self::GroupRoom { .. }
             | Self::SetPreset { .. }
             | Self::WatchLevels { .. } => true,
             // The library, and the server's own news.
@@ -346,6 +353,7 @@ impl LinkCommand {
             | Self::SetOutput { .. }
             | Self::RefreshOutputs
             | Self::SetRendererVolume { .. }
+            | Self::GroupRoom { .. }
             | Self::SetPreset { .. } => true,
             Self::Devices { .. }
             | Self::DeviceKeys { .. }
@@ -368,7 +376,10 @@ impl LinkCommand {
     pub fn live_only(&self) -> bool {
         match self {
             Self::Shared { command } => command.live_only(),
-            cmd => matches!(cmd, Self::WatchLevels { .. } | Self::RefreshOutputs),
+            cmd => matches!(
+                cmd,
+                Self::WatchLevels { .. } | Self::RefreshOutputs | Self::GroupRoom { .. }
+            ),
         }
     }
 
@@ -419,6 +430,7 @@ impl LinkCommand {
             | Self::SetOutput { .. }
             | Self::RefreshOutputs
             | Self::SetRendererVolume { .. }
+            | Self::GroupRoom { .. }
             | Self::SetPreset { .. }
             | Self::Shares { .. }
             | Self::Shared { .. } => false,
@@ -556,6 +568,7 @@ impl LinkCommand {
             | Self::SetOutput { .. }
             | Self::RefreshOutputs
             | Self::SetRendererVolume { .. }
+            | Self::GroupRoom { .. }
             | Self::SetPreset { .. }
             | Self::Clear
             | Self::Sync { .. }
