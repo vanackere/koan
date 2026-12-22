@@ -1,0 +1,1 @@
+- **Choose speakers from Android's lock screen.** The output button of the system's media controls lists UPnP renderers and each Sonos room. Pick one, set its volume, or add and remove rooms without opening kōan. Needs Android 11 or later.

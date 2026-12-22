@@ -22,6 +22,7 @@ import cc.blit.koan.net.NetworkWatch
 import cc.blit.koan.net.WifiMulticast
 import cc.blit.koan.playback.AudioRoute
 import cc.blit.koan.playback.BitPerfectHost
+import cc.blit.koan.playback.OutputRoutes
 import java.io.File
 import kotlinx.coroutines.flow.combine
 
@@ -34,6 +35,9 @@ class KoanApp : Application(), SingletonImageLoader.Factory {
 
     /** Everything slow happening now, for the card over every page. */
     val activity = ActivityModel()
+
+    /** This phone's renderers in Android's output switcher. */
+    val routes = OutputRoutes()
 
     /** How much the app draws, kept on this device. */
     val graphics by lazy { GraphicsSetting(this) }

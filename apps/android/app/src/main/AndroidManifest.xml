@@ -95,6 +95,19 @@
             </intent-filter>
         </activity>
 
+        <!-- UPnP renderers in the output switcher. The system alone gets an
+             answer: MediaRoute2ProviderService refuses other callers. For
+             koan's own use, so no other app's search wakes it. -->
+        <service
+            android:name=".playback.OutputRouteService"
+            android:exported="true"
+            tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="android.media.MediaRoute2ProviderService" />
+                <category android:name="android.media.MediaRoute2ProviderService.SELF_SCAN_ONLY" />
+            </intent-filter>
+        </service>
+
         <!-- Exported without a permission: Media3 controllers (the system's media
              controls, Bluetooth, Android Auto, Wear) bind to it from other apps,
              and MediaSessionService decides who may control it. -->
