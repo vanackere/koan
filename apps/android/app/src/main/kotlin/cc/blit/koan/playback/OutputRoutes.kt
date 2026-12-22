@@ -28,6 +28,8 @@ internal data class Route(
     val output: String,
     /** The Sonos room to add or remove. */
     val room: String? = null,
+    /** The volume of this room. Set only for a room of the active group. */
+    val volume: Int? = null,
 )
 
 /** The renderer this phone plays to, and which routes are part of it. */
@@ -55,7 +57,7 @@ internal fun routes(outputs: OutputsInfo?): List<Route> =
             listOf(Route(of.id, of.name, taken ?: of.detail, of.id))
         } else {
             val grouped = "Grouped as ${of.name}".takeIf { of.rooms.size > 1 }
-            of.rooms.map { Route("room:${it.id}", it.name, taken ?: grouped ?: of.detail, of.id, it.id) }
+            of.rooms.map { Route("room:${it.id}", it.name, taken ?: grouped ?: of.detail, of.id, it.id, it.volume?.toInt()) }
         }
     }
 

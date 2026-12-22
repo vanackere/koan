@@ -149,6 +149,19 @@ class OutputPickerTest {
         assertEquals("In use by something else. Adding it takes over.", taken.detail)
     }
 
+    @Test fun eachRoomOfAGroupHasItsVolume() = runTest {
+        val loud = upstairs.copy(rooms = listOf(OutputRoom("S", "Study", 40u), OutputRoom("B", "Bath", 15u)))
+        val rooms = roomChoices(outputs(OutputChoice.Renderer("uuid:b"), kitchen, loud))
+        assertEquals(listOf(15, null, 40), rooms.map { it.volume })
+        val alone = kitchen.copy(rooms = listOf(OutputRoom("K", "Kitchen", 20u)))
+        assertNull("the group's volume is its own", roomChoices(outputs(OutputChoice.Renderer("uuid:k"), alone)).single().volume)
+
+        val picker = OutputPicker({ fake.engine }, this)
+        picker.setRoomVolume("uuid:b", "B", 130)
+        advanceUntilIdle()
+        assertEquals(listOf<Any?>("uuid:b", "B"), fake.called("setRoomVolume").single().take(2))
+    }
+
     /** The room stays marked as moving until the outputs show its new place. Otherwise, its row would briefly show the old state. */
     @Test fun aRoomIsMovingUntilTheOutputsShowIt() = runTest {
         val shown = CompletableDeferred<Unit>()

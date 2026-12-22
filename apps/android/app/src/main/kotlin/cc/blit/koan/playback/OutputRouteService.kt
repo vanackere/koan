@@ -67,7 +67,7 @@ class OutputRouteService : MediaRoute2ProviderService() {
     private fun publish() {
         val outputs = outputs()
         val to = routed(outputs)
-        notifyRoutes(routes(outputs).map { info(it, to?.volume?.takeIf { _ -> it.id in to.selected }) })
+        notifyRoutes(routes(outputs).map { info(it, (it.volume ?: to?.volume).takeIf { _ -> to != null && it.id in to.selected }) })
         val open = session
         val ready = opening?.takeIf { to != null && (it.moved || it.output == to.output) }
         when {
@@ -87,7 +87,7 @@ class OutputRouteService : MediaRoute2ProviderService() {
         shared.busy = session != null || opening != null
     }
 
-    /** `volume` is the group's, for a route that is part of the output. */
+    /** `volume` is the volume of the room, or the volume of the renderer if the room reports none. */
     private fun info(route: Route, volume: Int?) = MediaRoute2Info.Builder(route.id, route.name)
         .setDescription(route.detail)
         .addFeature(FEATURE)
@@ -171,14 +171,14 @@ class OutputRouteService : MediaRoute2ProviderService() {
         if (sessionId == session) ask { setOutputVolume(volume.coerceIn(0, MAX_VOLUME).toUByte()) }
     }
 
-    /**
-     * The switcher has a slider for each room of a group and none for the
-     * whole. The engine sets a group's volume only as a whole, so each of them
-     * does that, and all of them move together.
-     */
+    /** The switcher has a slider for each room of a group. */
     override fun onSetRouteVolume(requestId: Long, routeId: String, volume: Int) {
-        if (routed(outputs())?.selected?.contains(routeId) != true) return notifyRequestFailed(requestId, REASON_ROUTE_NOT_AVAILABLE)
-        ask { setOutputVolume(volume.coerceIn(0, MAX_VOLUME).toUByte()) }
+        val route = route(routeId)
+        if (route == null || routed(outputs())?.selected?.contains(routeId) != true) return notifyRequestFailed(requestId, REASON_ROUTE_NOT_AVAILABLE)
+        val to = volume.coerceIn(0, MAX_VOLUME).toUByte()
+        ask {
+            if (route.room != null && route.volume != null) setRoomVolume(route.output, route.room, to) else setOutputVolume(to)
+        }
     }
 
     /** The switcher is open: look for speakers. */
