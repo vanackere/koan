@@ -31,6 +31,10 @@ use koan_kit_web::wash::Level;
 use crate::html::{Html, Render};
 use crate::ui::Logged;
 
+mod unlisted;
+
+pub use unlisted::UnlistedShares;
+
 /// The page's own scripts and stylesheet, from this server and nowhere else,
 /// and the import map naming the player; `data:` images are the stylesheet's
 /// own masks, the ensō behind a cover among them, and `connect-src` is for the player
@@ -135,12 +139,14 @@ struct ShareState {
     /// `server.url`: link previews need absolute addresses.
     server_url: crate::ServerUrl,
     covers: std::sync::Arc<crate::covers::Covers>,
+    unlisted: UnlistedShares,
 }
 
 pub fn router(
     pool: Arc<Pool>,
     server_url: crate::ServerUrl,
     covers: std::sync::Arc<crate::covers::Covers>,
+    unlisted: UnlistedShares,
 ) -> axum::Router {
     axum::Router::new()
         .route(
@@ -172,6 +178,7 @@ pub fn router(
             pool,
             server_url,
             covers,
+            unlisted,
         })
 }
 
@@ -204,16 +211,22 @@ fn live<'a>(pool: &'a Pool, id: &str) -> Option<(Handle<'a>, ShareRow, Vec<Track
 
 /// Track `n` (from 1) of a live share, reading that track alone: what each
 /// stream and cover request needs, where `live` reads the whole share.
-fn live_track(pool: &Pool, id: &str, n: usize) -> Option<TrackRow> {
+fn live_track(s: &ShareState, id: &str, n: usize) -> Option<TrackRow> {
     if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
     }
-    let db = pool.get().logged()?;
-    let share = queries::shares::get_share(&db.conn, id).logged()??;
-    if !share.is_live(koan_core::clock::unix_secs()) {
-        return None;
-    }
-    let track = *share.track_ids.get(n.checked_sub(1)?)?;
+    let now = koan_core::clock::unix_secs();
+    let db = s.pool.get().logged()?;
+    let track = match s.unlisted.track(id, now).filter(|_| n == 1) {
+        Some(track) => track,
+        None => {
+            let share = queries::shares::get_share(&db.conn, id).logged()??;
+            if !share.is_live(now) {
+                return None;
+            }
+            *share.track_ids.get(n.checked_sub(1)?)?
+        }
+    };
     queries::tracks_by_ids(&db.conn, &[track]).logged()?.pop()
 }
 
@@ -611,11 +624,14 @@ async fn page(State(s): State<ShareState>, Path(id): Path<String>) -> Response {
 
 async fn track(
     State(s): State<ShareState>,
-    Path((id, n)): Path<(String, usize)>,
+    Path((id, name)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> Response {
     let path = blocking(move || {
-        let t = live_track(&s.pool, &id, n)?;
+        // Accept `1.flac` as well as `1`. Some speakers use the suffix to
+        // identify the format.
+        let n = name.split('.').next()?.parse().ok()?;
+        let t = live_track(&s, &id, n)?;
         crate::subsonic::track_file_path(&t).map(PathBuf::from)
     })
     .await;
@@ -867,7 +883,7 @@ async fn track_cover(
     Path((id, n)): Path<(String, usize)>,
 ) -> Response {
     let art = blocking(move || {
-        let t = live_track(&s.pool, &id, n)?;
+        let t = live_track(&s, &id, n)?;
         s.covers
             .cover(std::slice::from_ref(&t), crate::covers::SIZES[0])
     })
@@ -981,6 +997,7 @@ mod tests {
                 Arc::new(Pool::new(db_path)),
                 crate::ServerUrl::Fixed(None),
                 covers,
+                Default::default(),
             ),
             share.id,
             b,
@@ -1161,6 +1178,7 @@ mod tests {
                 Arc::new(Pool::new(db_path)),
                 crate::ServerUrl::Fixed(Some("https://koan.example/".into())),
                 test_covers(&dir),
+                Default::default(),
             ),
             dir,
             db,
@@ -1309,6 +1327,7 @@ mod tests {
             Arc::new(Pool::new(lib.dir.path().join("koan.db"))),
             crate::ServerUrl::Fixed(None),
             test_covers(&lib.dir),
+            Default::default(),
         );
         let (_, _, body) = get(&bare, &format!("/share/{id}"), None).await;
         let html = String::from_utf8(body).unwrap();

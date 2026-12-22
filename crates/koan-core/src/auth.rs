@@ -8,7 +8,8 @@ use rusqlite::Connection;
 
 pub use koan_auth::app_passwords::{app_password_key, open_app_password, seal_app_password};
 pub use koan_auth::changes::{
-    account_changed, account_changed_since, account_mark, any_account_changed_since,
+    account_changed, account_changed_after, account_changed_since, account_mark,
+    any_account_changed_since,
 };
 pub use koan_auth::keys::{Regenerated, ServerKeys};
 pub use koan_auth::password::{hash_password, verify_password};

@@ -15,6 +15,7 @@ pub mod lanes;
 pub mod levels;
 pub mod link;
 pub mod lrclib;
+pub mod media;
 pub mod metamuse;
 pub mod nearby;
 mod nearby_tls;

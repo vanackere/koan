@@ -119,6 +119,7 @@ const EXTENSIONS: &[(&str, &[i64])] = &[
     (koan_core::remote::profile::PICTURES, &[1]),
     (koan_core::remote::profile::CHANGES, &[1]),
     (koan_core::remote::profile::METAMUSE, &[1]),
+    (koan_core::remote::profile::UNLISTED_SHARES, &[1]),
 ];
 
 /// Articles clients strip when sorting the artist index. Every real server
@@ -162,6 +163,8 @@ struct AppState {
     /// An embedded server's key for the app hosting it: signs in as the first
     /// admin. See `ApiServer::host_key`.
     host_key: Option<String>,
+    /// The shares `createShare` makes with `unlisted=true`.
+    unlisted: crate::share::UnlistedShares,
 }
 
 /// When the library last changed, as far as this process has seen.
@@ -643,6 +646,7 @@ pub fn subsonic_router(
     pool: Arc<Pool>,
     keys: Option<Arc<koan_core::auth::ServerKeys>>,
     covers: Arc<crate::covers::Covers>,
+    unlisted: crate::share::UnlistedShares,
     users: Arc<PasswordVerifier>,
     profile: crate::graphql::Profile,
     stop: tokio_util::sync::CancellationToken,
@@ -699,6 +703,7 @@ pub fn subsonic_router(
         stop: stop.clone(),
         links,
         host_key,
+        unlisted,
     });
     spawn_key_publisher(state.pool.clone(), stop);
 
