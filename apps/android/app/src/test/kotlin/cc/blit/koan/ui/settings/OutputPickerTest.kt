@@ -149,6 +149,23 @@ class OutputPickerTest {
         assertEquals("In use by something else. Adding it takes over.", taken.detail)
     }
 
+    /** The room stays marked as moving until the outputs show its new place. Otherwise, its row would briefly show the old state. */
+    @Test fun aRoomIsMovingUntilTheOutputsShowIt() = runTest {
+        val shown = CompletableDeferred<Unit>()
+        val picker = OutputPicker({ fake.engine }, this)
+        val before = outputs(OutputChoice.Renderer("uuid:k"), kitchen, upstairs)
+        picker.groupRoom("uuid:k", roomChoices(before).first { it.id == "B" }) { shown.await() }
+        advanceUntilIdle()
+        assertEquals("B", picker.state.value.regrouping)
+        shown.complete(Unit)
+        advanceUntilIdle()
+        assertNull(picker.state.value.regrouping)
+
+        assertFalse(placed(before, "B", here = true))
+        assertTrue(placed(before, "K", here = true))
+        assertTrue(placed(before, "B", here = false))
+    }
+
     @Test fun aRoomJoinsOrLeavesOneAtATimeAndARefusalIsShown() = runTest {
         val gate = CompletableDeferred<Unit>()
         val picker = OutputPicker({ gate.await(); fake.engine }, this)
