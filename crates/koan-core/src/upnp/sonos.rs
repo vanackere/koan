@@ -341,6 +341,97 @@ pub fn players_with(player: &str) -> Vec<String> {
     rooms_with(player).into_iter().map(|r| r.player).collect()
 }
 
+/// The volume of each player, 0–100, as last read or set.
+static VOLUMES: Mutex<Option<HashMap<String, u8>>> = Mutex::new(None);
+
+/// The volume of the room `player`, or `None` until `refresh_volumes` has read
+/// it.
+pub fn room_volume(player: &str) -> Option<u8> {
+    VOLUMES.lock().as_ref()?.get(player).copied()
+}
+
+/// Record the volume of `player`. Returns whether it changed.
+fn note_volume(player: &str, volume: u8) -> bool {
+    let mut volumes = VOLUMES.lock();
+    volumes
+        .get_or_insert_default()
+        .insert(player.to_owned(), volume)
+        != Some(volume)
+}
+
+/// Players whose group needs a volume refresh. A refresh in progress also
+/// handles the players added while it runs.
+static UNREAD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+static VOLUME_REFRESH: Mutex<Refresh> = Mutex::new(Refresh {
+    running: false,
+    again: false,
+});
+
+/// Read the volume of each room in the group of `player` again, on a background
+/// thread. Sonos sends events for the volume of a group, but not for the volume
+/// of each room.
+pub fn refresh_volumes(player: &str) {
+    {
+        let mut unread = UNREAD.lock();
+        if !unread.iter().any(|p| p == player) {
+            unread.push(player.to_owned());
+        }
+    }
+    refresh_with(&VOLUME_REFRESH, "koan-sonos-volume", || {
+        let players = std::mem::take(&mut *UNREAD.lock());
+        let mut changed = false;
+        for (household, group) in players.iter().filter_map(|p| known(p)) {
+            for room in &group.rooms {
+                match household.volume(&room.player) {
+                    Ok(volume) => changed |= note_volume(&room.player, volume),
+                    Err(e) => log::info!("sonos: could not read the volume of {}: {e}", room.name),
+                }
+            }
+        }
+        changed
+    });
+}
+
+/// The last requested volume of each room, removed when `apply_room_volume`
+/// sets it. A slider sends requests faster than a speaker answers, so only the
+/// last request counts.
+static WANTED: Mutex<Option<HashMap<String, u8>>> = Mutex::new(None);
+
+/// Record `volume` as the requested volume of the room `player`.
+/// `apply_room_volume` then sends it to the speaker.
+pub fn want_room_volume(player: &str, volume: u8) {
+    WANTED
+        .lock()
+        .get_or_insert_default()
+        .insert(player.to_owned(), volume.min(100));
+}
+
+/// Set the room `player` to its last requested volume. The room must be in the
+/// group of `renderer`. Only one room is set at a time, so this call can wait
+/// for another room, then blocks for one round trip.
+pub fn apply_room_volume(renderer: &Renderer, player: &str) -> Result<(), String> {
+    static ONE: Mutex<()> = Mutex::new(());
+    let _one = ONE.lock();
+    let Some(volume) = WANTED.lock().as_mut().and_then(|w| w.remove(player)) else {
+        // Another call has already set the last requested volume.
+        return Ok(());
+    };
+    let (household, room) = renderer
+        .sonos
+        .as_ref()
+        .and_then(|s| known(&s.player))
+        .and_then(|(h, g)| Some((h, g.rooms.into_iter().find(|r| r.player == player)?)))
+        .ok_or("That room is not in this group.")?;
+    household
+        .set_volume(player, volume)
+        .map_err(|e| format!("{}: {e}", room.name))?;
+    if note_volume(player, volume) {
+        crate::signal::engine_changed().bump();
+    }
+    Ok(())
+}
+
 /// A volume to set, and the callback to run afterwards.
 type Wanted = (u8, Box<dyn FnOnce() + Send>);
 
@@ -390,6 +481,7 @@ pub fn set_group_volume(player: &str, volume: u8, done: impl FnOnce() + Send + '
                 log::warn!("sonos: could not set the volume of {}: {e}", group.name());
             }
             GROUP_VOLUMES.lock().setting = None;
+            refresh_volumes(&player);
             if !is_setting_volume(&player) {
                 done();
             }
@@ -483,6 +575,8 @@ fn read_each_household(renderers: &[Renderer]) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::upnp::fake::FakeRenderer;
 
@@ -626,6 +720,60 @@ mod tests {
         assert_eq!(names(&h[0].1), ["RINCON_J1"]);
         let alone = regroup(&h[0].1, "RINCON_J1", false).unwrap_err();
         assert!(alone.contains("only room"), "{alone}");
+    }
+
+    /// Setting the volume of one room leaves the others unchanged. If several
+    /// volumes are requested, only the last one is set.
+    #[test]
+    fn one_rooms_volume_is_set_alone() {
+        let h = household(&["RINCON_V1", "RINCON_V2", "RINCON_V3"], &[&[0, 1], &[2]]);
+        for (_, renderer) in &h {
+            super::super::discovery::found(renderer.clone());
+        }
+        resolve(h[0].1.clone()).unwrap();
+        h[0].0.state.lock().volume = 30;
+        for volume in [10, 20, 45] {
+            want_room_volume("RINCON_V2", volume);
+        }
+        for _ in 0..3 {
+            apply_room_volume(&h[0].1, "RINCON_V2").unwrap();
+        }
+        assert_eq!(h[1].0.state.lock().volume, 45);
+        assert_eq!(h[0].0.state.lock().volume, 30);
+        let set = |i: usize| {
+            h[i].0
+                .actions()
+                .iter()
+                .filter(|a| *a == "SetVolume")
+                .count()
+        };
+        assert_eq!((set(0), set(1)), (0, 1));
+        assert_eq!(room_volume("RINCON_V2"), Some(45));
+
+        want_room_volume("RINCON_V3", 90);
+        assert!(
+            apply_room_volume(&h[0].1, "RINCON_V3").is_err(),
+            "another group's"
+        );
+        assert_eq!(set(2), 0);
+    }
+
+    #[test]
+    fn a_groups_rooms_say_their_volumes() {
+        let h = household(&["RINCON_W1", "RINCON_W2"], &[&[0, 1]]);
+        for (i, (fake, renderer)) in h.iter().enumerate() {
+            super::super::discovery::found(renderer.clone());
+            fake.state.lock().volume = 20 + i as u32 as u8;
+        }
+        resolve(h[0].1.clone()).unwrap();
+        refresh_volumes("RINCON_W1");
+        let changed = crate::signal::engine_changed();
+        let mut seen = changed.generation();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while (room_volume("RINCON_W1"), room_volume("RINCON_W2")) != (Some(20), Some(21)) {
+            assert!(std::time::Instant::now() < deadline, "never read");
+            seen = changed.wait_until(seen, Duration::from_millis(100));
+        }
     }
 
     #[test]

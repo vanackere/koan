@@ -78,6 +78,12 @@ pub struct LinkOutput {
 pub struct LinkRoom {
     pub id: String,
     pub name: String,
+    /// The volume of this room, 0–100. Present only when its group is the
+    /// current output and the volume has been read. A device that sends this
+    /// field accepts `SetRoomVolume`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, schemars(range(max = 100)))]
+    pub volume: Option<u8>,
 }
 
 /// An output to play through.
@@ -214,13 +220,19 @@ fn device_outputs(devices: &[(String, String)], dsp: &crate::config::DspConfig) 
 pub fn local(state: &SharedPlayerState) -> LinkOutputs {
     let cfg = Config::cached();
     let devices = device_outputs(DEVICES.lock().get_or_insert_with(list_devices), &cfg.dsp);
+    let renderer = state.renderer();
     let renderers = crate::upnp::discovery::outputs()
         .into_iter()
         .map(|(r, rooms)| {
             let (preset, unsaved) = preset(&cfg.dsp, r.device_name());
+            // Room volumes are kept up to date only for the active group.
+            let current = renderer.as_ref().is_some_and(|c| c.udn == r.udn);
             let rooms = rooms
                 .into_iter()
                 .map(|room| LinkRoom {
+                    volume: current
+                        .then(|| crate::upnp::sonos::room_volume(&room.player))
+                        .flatten(),
                     id: room.player,
                     name: room.name,
                 })
@@ -242,7 +254,6 @@ pub fn local(state: &SharedPlayerState) -> LinkOutputs {
             }
         })
         .collect();
-    let renderer = state.renderer();
     LinkOutputs {
         devices,
         renderers,
@@ -401,6 +412,11 @@ mod tests {
                 output: OutputChoice::Default,
             },
             LinkCommand::SetRendererVolume { volume: 100 },
+            LinkCommand::SetRoomVolume {
+                output: "uuid:RINCON_A_MR".into(),
+                room: "RINCON_A".into(),
+                volume: 100,
+            },
             LinkCommand::SetPreset {
                 device: "Speakers".into(),
                 profile: None,

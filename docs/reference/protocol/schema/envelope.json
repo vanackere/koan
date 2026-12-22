@@ -728,6 +728,33 @@
         },
         {
           "properties": {
+            "output": {
+              "type": "string"
+            },
+            "room": {
+              "type": "string"
+            },
+            "type": {
+              "const": "setRoomVolume",
+              "type": "string"
+            },
+            "volume": {
+              "format": "uint8",
+              "maximum": 100,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "type",
+            "output",
+            "room",
+            "volume"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
             "join": {
               "type": "boolean"
             },
@@ -1098,6 +1125,15 @@
         },
         "name": {
           "type": "string"
+        },
+        "volume": {
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         }
       },
       "required": [
@@ -1964,6 +2000,33 @@
       },
       "required": [
         "type",
+        "volume"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "output": {
+          "type": "string"
+        },
+        "room": {
+          "type": "string"
+        },
+        "type": {
+          "const": "setRoomVolume",
+          "type": "string"
+        },
+        "volume": {
+          "format": "uint8",
+          "maximum": 100,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "type",
+        "output",
+        "room",
         "volume"
       ],
       "type": "object"

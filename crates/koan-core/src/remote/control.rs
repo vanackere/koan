@@ -408,6 +408,14 @@ pub fn apply(
             Ok(())
         }
         LinkCommand::SetRendererVolume { volume } => send(PlayerCommand::SetRendererVolume(volume)),
+        LinkCommand::SetRoomVolume {
+            output,
+            room,
+            volume,
+        } => {
+            crate::upnp::sonos::want_room_volume(&room, volume);
+            crate::upnp::set_room_volume(&output, &room)
+        }
         LinkCommand::GroupRoom { output, room, join } => {
             crate::upnp::group_room(&output, &room, join, state, tx)
         }

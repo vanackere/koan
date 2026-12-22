@@ -1813,6 +1813,18 @@ impl KoanEngine {
         self.0.clone().group_room(output, room, join).await
     }
 
+    /// Set the volume of Sonos room `room`, 0–100, in the group `output` of the
+    /// device in view. The other rooms keep their volume. If several volumes
+    /// are requested in a row, only the last one is set.
+    pub async fn set_room_volume(
+        self: Arc<Self>,
+        output: String,
+        room: String,
+        volume: u8,
+    ) -> Result<(), KoanError> {
+        self.0.clone().set_room_volume(output, room, volume).await
+    }
+
     /// The volume of the renderer the device in view plays to, 0–100.
     pub async fn set_output_volume(self: Arc<Self>, volume: u8) -> Result<(), KoanError> {
         self.0.clone().set_output_volume(volume).await
@@ -5485,6 +5497,11 @@ mod types {
     pub struct OutputRoom {
         pub id: String,
         pub name: String,
+        /// The volume of this room, 0–100, while its group is the output.
+        /// Absent until kōan has read it, or if the device cannot set the
+        /// volume of a room.
+        #[uniffi(default)]
+        pub volume: Option<u8>,
     }
 
     /// An output to play through.

@@ -213,6 +213,15 @@ pub enum LinkCommand {
         #[cfg_attr(test, schemars(range(max = 100)))]
         volume: u8,
     },
+    /// Set the volume of Sonos room `room`, 0–100, in the group for renderer
+    /// `output`. The other rooms keep their volume. Send this only to a device
+    /// that reports the volumes of its rooms.
+    SetRoomVolume {
+        output: String,
+        room: String,
+        #[cfg_attr(test, schemars(range(max = 100)))]
+        volume: u8,
+    },
     /// Have Sonos room `room` join or leave the group for renderer `output`.
     GroupRoom {
         output: String,
@@ -287,6 +296,7 @@ impl LinkCommand {
             | Self::SetOutput { .. }
             | Self::RefreshOutputs
             | Self::SetRendererVolume { .. }
+            | Self::SetRoomVolume { .. }
             | Self::GroupRoom { .. }
             | Self::SetPreset { .. }
             | Self::WatchLevels { .. } => true,
@@ -353,6 +363,7 @@ impl LinkCommand {
             | Self::SetOutput { .. }
             | Self::RefreshOutputs
             | Self::SetRendererVolume { .. }
+            | Self::SetRoomVolume { .. }
             | Self::GroupRoom { .. }
             | Self::SetPreset { .. } => true,
             Self::Devices { .. }
@@ -430,6 +441,7 @@ impl LinkCommand {
             | Self::SetOutput { .. }
             | Self::RefreshOutputs
             | Self::SetRendererVolume { .. }
+            | Self::SetRoomVolume { .. }
             | Self::GroupRoom { .. }
             | Self::SetPreset { .. }
             | Self::Shares { .. }
@@ -568,6 +580,7 @@ impl LinkCommand {
             | Self::SetOutput { .. }
             | Self::RefreshOutputs
             | Self::SetRendererVolume { .. }
+            | Self::SetRoomVolume { .. }
             | Self::GroupRoom { .. }
             | Self::SetPreset { .. }
             | Self::Clear

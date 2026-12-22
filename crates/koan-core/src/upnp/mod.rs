@@ -161,6 +161,14 @@ pub fn group_room(
     result
 }
 
+/// Set the Sonos room `room` of the group `udn` to the volume recorded by
+/// `sonos::want_room_volume`. The other rooms keep their volume.
+pub fn set_room_volume(udn: &str, room: &str) -> Result<(), String> {
+    let renderer = discovery::find(udn)
+        .ok_or_else(|| "That renderer is no longer on the network.".to_string())?;
+    sonos::apply_room_volume(&renderer, room)
+}
+
 /// How long after launch the renderer used last time is looked for.
 const RESUME_WINDOW: std::time::Duration = std::time::Duration::from_secs(6);
 

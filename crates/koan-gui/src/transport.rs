@@ -785,7 +785,7 @@ fn rooms_menu(
         .collect();
     rooms.sort_by_key(|(_, room)| room.name.to_lowercase());
     let mut menu = menu.section("rooms");
-    for (of, room) in rooms {
+    for (n, (of, room)) in rooms.into_iter().enumerate() {
         let here = of.id == group.id;
         let detail = if here {
             "playing here".to_owned()
@@ -819,6 +819,36 @@ fn rooms_menu(
         } else {
             entry.stays_open().on_click(move |_, _, cx| regroup(cx))
         });
+        // When the group has only one room, the group slider above sets its
+        // volume.
+        if let Some(volume) = room.volume.filter(|_| here && group.rooms.len() > 1) {
+            let (output, id) = (group.id.clone(), room.id.clone());
+            menu = menu.control(move |_, cx| {
+                let now = cx
+                    .global::<Mirror>()
+                    .outputs
+                    .read(cx)
+                    .0
+                    .as_ref()
+                    .and_then(|o| {
+                        o.renderers
+                            .iter()
+                            .flat_map(|r| &r.rooms)
+                            .find(|r| r.id == id)?
+                            .volume
+                    })
+                    .unwrap_or(volume);
+                let (output, id) = (output.clone(), id.clone());
+                Level::new(("room-volume", n), u32::from(now), 100)
+                    .numbered()
+                    .on_commit(move |to, _, cx| {
+                        let to = (*to).min(100) as u8;
+                        let (output, id) = (output.clone(), id.clone());
+                        command(cx, "volume", move |e| e.set_room_volume(output, id, to));
+                    })
+                    .into_any_element()
+            });
+        }
     }
     menu
 }

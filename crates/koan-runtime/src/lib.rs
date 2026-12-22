@@ -3847,6 +3847,38 @@ impl KoanEngine {
         })
     }
 
+    /// Set the volume of Sonos room `room`, 0–100, in the group `output` of the
+    /// device in view. The other rooms keep their volume. If several volumes
+    /// are requested in a row, only the last one is set.
+    pub fn set_room_volume(
+        self: Arc<Self>,
+        output: String,
+        room: String,
+        volume: u8,
+    ) -> impl Future<Output = Result<(), KoanError>> + Send + 'static {
+        match koan_core::remote::devices::target() {
+            Some(to) => offload::sequenced(move || {
+                self.command_target(
+                    &to,
+                    koan_core::remote::link::LinkCommand::SetRoomVolume {
+                        output,
+                        room,
+                        volume,
+                    },
+                )
+            })
+            .boxed(),
+            None => {
+                koan_core::upnp::sonos::want_room_volume(&room, volume);
+                offload::offload(move || {
+                    koan_core::upnp::set_room_volume(&output, &room)
+                        .map_err(|message| KoanError::Audio { message })
+                })
+                .boxed()
+            }
+        }
+    }
+
     /// Play the output `device` of the device in view through `profile`, or
     /// untouched with `None`. A renderer is named by its UDN.
     pub fn set_output_preset(

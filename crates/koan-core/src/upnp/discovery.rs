@@ -464,6 +464,12 @@ fn refresh_groups() {
     if !players().is_empty() {
         super::sonos::refresh(players);
     }
+    // Sonos sends no event for the volume of a room, so read the volumes too.
+    for udn in with_sessions() {
+        if let Some(sonos) = find(&udn).and_then(|r| r.sonos) {
+            super::sonos::refresh_volumes(&sonos.player);
+        }
+    }
 }
 
 type GoneHook = (u64, String, Box<dyn Fn() + Send>);

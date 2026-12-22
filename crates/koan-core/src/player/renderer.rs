@@ -608,6 +608,7 @@ impl Player {
                 reloads: 0,
                 regrouping: None,
             });
+            self.read_room_volumes();
         }
 
         if let Some((id, position_ms, run)) = carry {
@@ -1365,10 +1366,23 @@ impl Player {
             return;
         };
         match link.session.set_volume(volume) {
-            Ok(()) => self
-                .shared_state
-                .update_renderer(|o| o.volume = Some(volume.min(100))),
+            Ok(()) => {
+                self.shared_state
+                    .update_renderer(|o| o.volume = Some(volume.min(100)));
+            }
             Err(e) => log::warn!("upnp: volume refused: {e}"),
+        }
+    }
+
+    /// Read the volume of each room again. Setting the group volume also
+    /// changes the room volumes, and Sonos sends no event for them.
+    fn read_room_volumes(&self) {
+        let sonos = self
+            .renderer
+            .as_ref()
+            .and_then(|l| l.session.renderer().sonos.as_ref());
+        if let Some(sonos) = sonos {
+            upnp::sonos::refresh_volumes(&sonos.player);
         }
     }
 
@@ -1382,6 +1396,7 @@ impl Player {
             session::Event::Volume(_) => {
                 if let Some(volume) = self.renderer.as_ref().map(|l| l.session.volume()) {
                     self.shared_state.update_renderer(|o| o.volume = volume);
+                    self.read_room_volumes();
                 }
             }
             // From any connection, this one or one already left behind: only
