@@ -53,7 +53,9 @@ pub struct LinkOutput {
     /// What to say under its name: a renderer's make and model.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub detail: String,
-    /// Playing or paused for something else: picking it takes it over.
+    /// Whether another app or device uses this output. A paused renderer counts
+    /// as in use, except a Sonos speaker. Picking the output stops what it
+    /// plays.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub busy: bool,
     /// The EQ preset it was set from.

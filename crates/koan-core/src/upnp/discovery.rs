@@ -253,8 +253,8 @@ fn with_sessions() -> HashSet<String> {
     GONE.lock().iter().map(|(_, udn, _)| udn.clone()).collect()
 }
 
-/// Whether the renderer was playing or paused when last asked: picking one
-/// that is takes it over from whatever is driving it.
+/// Whether another app or device used the renderer at the last check
+/// (`takes_over`).
 pub fn busy(udn: &str) -> bool {
     with(|s| s.renderers.get(udn).is_some_and(|k| k.busy))
 }
@@ -262,6 +262,23 @@ pub fn busy(udn: &str) -> bool {
 /// Whether `renderer` is playing or paused for something, asked now. `None`
 /// when it does not answer.
 pub fn in_use(renderer: &Renderer) -> Option<bool> {
+    let state = transport_state(renderer)?;
+    Some(is_playing(&state) || state == "PAUSED_PLAYBACK")
+}
+
+/// Ask `renderer` whether another app or device uses it. A paused Sonos speaker
+/// does not count as in use, because it stays paused on its last queue for days
+/// after the last use. `None` when the renderer does not answer.
+fn takes_over(renderer: &Renderer) -> Option<bool> {
+    let state = transport_state(renderer)?;
+    Some(is_playing(&state) || renderer.sonos.is_none() && state == "PAUSED_PLAYBACK")
+}
+
+fn is_playing(state: &str) -> bool {
+    matches!(state, "PLAYING" | "TRANSITIONING")
+}
+
+fn transport_state(renderer: &Renderer) -> Option<String> {
     let args = super::soap::call(
         &super::soap::client(),
         &renderer.av_transport,
@@ -269,10 +286,11 @@ pub fn in_use(renderer: &Renderer) -> Option<bool> {
         &[("InstanceID", "0")],
     )
     .ok()?;
-    Some(matches!(
-        super::soap::arg(&args, "CurrentTransportState"),
-        Some("PLAYING" | "PAUSED_PLAYBACK" | "TRANSITIONING")
-    ))
+    Some(
+        super::soap::arg(&args, "CurrentTransportState")
+            .unwrap_or_default()
+            .to_string(),
+    )
 }
 
 /// The URI `renderer` is on, asked now. `None` when it does not answer.
@@ -318,9 +336,9 @@ fn ask_known() {
     }
 }
 
-/// Ask `renderer` whether it is in use. An answer renews it.
+/// Ask `renderer` whether it is busy. An answer renews it.
 pub(super) fn ask_busy(renderer: &Renderer) {
-    let Some(busy) = in_use(renderer) else {
+    let Some(busy) = takes_over(renderer) else {
         return;
     };
     let changed = with(|s| {
@@ -884,6 +902,30 @@ mod tests {
         // Somewhere else, it is asked at once.
         let moved: Url = "http://192.0.2.2:49152/desc.xml".parse().unwrap();
         assert!(store.wants_description("uuid:x", &moved, now));
+    }
+
+    /// A Sonos speaker keeps its last queue paused indefinitely, so kōan marks
+    /// it as in use only while it plays.
+    #[test]
+    fn a_paused_sonos_speaker_is_not_busy() {
+        let fake = super::super::fake::FakeRenderer::start("", true, false);
+        let amp = fake.renderer();
+        let sonos = fake.sonos("RINCON_PAUSED", true);
+        fake.play_foreign("http://phone/track.flac");
+        assert_eq!(takes_over(&sonos), Some(true));
+        assert_eq!(takes_over(&amp), Some(true));
+
+        super::super::soap::call(
+            &super::super::soap::client(),
+            &amp.av_transport,
+            "Pause",
+            &[("InstanceID", "0")],
+        )
+        .unwrap();
+        assert_eq!(takes_over(&sonos), Some(false));
+        assert_eq!(takes_over(&amp), Some(true));
+        // When kōan starts, it still does not take over a paused Sonos speaker.
+        assert_eq!(in_use(&sonos), Some(true));
     }
 
     /// A renderer at an address nothing answers at.
