@@ -3046,8 +3046,8 @@ pub struct RendererInfo {
     pub model: String,
     /// Takes the next track before this one ends, so albums play without gaps.
     pub gapless: bool,
-    /// Playing or paused when last asked, by whatever drives it. Picking it
-    /// takes it over.
+    /// Playing for something else when last asked, or paused unless it is a
+    /// Sonos speaker. Picking it takes it over.
     pub busy: bool,
 }
 
@@ -3078,7 +3078,7 @@ pub struct OutputInfo {
     pub kind: String,
     /// A renderer's make and model.
     pub detail: String,
-    /// Playing or paused for something else.
+    /// Playing for something else, or paused unless it is a Sonos speaker.
     pub busy: bool,
     /// The EQ preset it was set from.
     pub preset: Option<String>,
