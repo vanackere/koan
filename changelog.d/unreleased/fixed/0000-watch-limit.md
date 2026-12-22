@@ -1,0 +1,1 @@
+- **Reaching the Linux watch limit no longer keeps a CPU core busy.** When a folder had too many directories, kōan retried without pause and filled the log. It now scans the folder every fifteen minutes and logs how to raise the limit.
