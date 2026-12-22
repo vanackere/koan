@@ -180,6 +180,8 @@ Terminals that do not answer get half blocks, which is also what `art_graphics =
 
 `output_device` selects an audio output by name. Press `D` in the TUI to browse available devices and switch live. The choice is saved to `config.local.toml` -- your DAC is not the next machine's. If the named device isn't available at startup, kōan falls back to the system default.
 
+On Linux, kōan skips ALSA aliases (`plughw`, `dmix`, `surround51`) and plugins like `jack`. It keeps `hw:`, `pipewire`, `pulse` and custom PCMs with a hint in `asound.conf` or `~/.asoundrc`.
+
 Run `koan devices` to list available audio outputs.
 
 ### Automated runs
