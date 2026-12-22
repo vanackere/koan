@@ -297,6 +297,24 @@ kōan's apps ask this for an album synced from a server listing the extension, a
 
 A server without the extension ignores the parameter.
 
+### `koanUnlistedShares`
+
+Use `createShare` with `unlisted=true` to let a speaker fetch one song without signing in. A `stream` URL would expose the account's credentials.
+
+`createShare` returns its usual response. `deleteShare` ends the share.
+
+- `id` must name one song. The server returns error `70` if it has no file for the song.
+- Even a read-only account can create a share. Only the account that created it can end it with `deleteShare`.
+- `getShares` omits the share even for its owner and admins. The share has no page.
+- The share expires after 12 hours or at `expires`, whichever comes first. A restart also ends it, as does a password change, role change or key revocation made through the server.
+- Each account can hold 64 unlisted shares. At the limit, the server removes the share that expires first.
+
+Fetch the original file at `<url>/1.<suffix>`. Use the `suffix` from the share's `entry`. The server accepts byte ranges and requires no sign-in. Fetch the cover at `<url>/1/cover`.
+
+For Sonos playback, the client creates one share per track and deletes it when the speaker moves on. The device serves the track if the speaker cannot play it from the server, the server has no `server.url` or no file for it, or the track is in the device's own library.
+
+Send `unlisted=true` only if the server advertises `koanUnlistedShares`. Older kōan servers ignore the parameter and can create a listed share that never expires unless the client supplies `expires`.
+
 ### `koanCovers`
 
 Many records' covers in one request, for a client keeping a library's covers on the device ahead of time. A cover fetched with `getCoverArt` costs a round trip each; this one costs a round trip per two hundred, and the server answers from the covers it has already made, reading files and decoding nothing.

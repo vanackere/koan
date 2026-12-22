@@ -624,8 +624,9 @@ impl ApiServer {
                         crate::base::Base::of(&share_url),
                         crate::base::edge,
                     );
+                    let unlisted = crate::share::UnlistedShares::default();
                     let share_routes =
-                        crate::share::router(pool.clone(), share_url, covers.clone())
+                        crate::share::router(pool.clone(), share_url, covers.clone(), unlisted.clone())
                             .layer(tower_http::catch_panic::CatchPanicLayer::new());
                     // Subsonic on the GraphQL port whenever it is enabled: the remote
                     // TUI bridge builds its stream URL off the GraphQL base. Built once
@@ -638,6 +639,7 @@ impl ApiServer {
                             crate::subsonic::subsonic_router(
                                 pool,
                                 covers,
+                                unlisted,
                                 users,
                                 profile,
                                 stop.clone(),

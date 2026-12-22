@@ -136,6 +136,10 @@ pub const PICTURES: &str = "koanPictures";
 /// sync fetches that rather than walking every album and song. See
 /// `remote::sync::sync_changes`.
 pub const CHANGES: &str = "koanChanges";
+/// `createShare` with `unlisted=true` gives a speaker a short-lived,
+/// unlisted link to one track. The speaker needs no login.
+/// See `crate::remote::media`.
+pub const UNLISTED_SHARES: &str = "koanUnlistedShares";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServerProfile {

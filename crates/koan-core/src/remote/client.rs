@@ -1475,6 +1475,40 @@ impl SubsonicClient {
             .ok_or(SubsonicError::BadResponse)
     }
 
+    // -- Speakers: koan servers offering `koanUnlistedShares` --
+
+    /// Create an unlisted share of `track_id` for a speaker.
+    pub fn create_unlisted_share(&self, track_id: &str) -> Result<SubsonicShare, SubsonicError> {
+        self.post_impatiently("createShare", &[("id", track_id), ("unlisted", "true")])?
+            .shares
+            .and_then(|s| s.share.into_iter().next())
+            .ok_or(SubsonicError::BadResponse)
+    }
+
+    /// End an unlisted share.
+    pub fn end_unlisted_share(&self, id: &str) -> Result<(), SubsonicError> {
+        self.post_impatiently("deleteShare", &[("id", id)])
+            .map(|_| ())
+    }
+
+    /// A POST with a `media::PATIENCE` timeout.
+    fn post_impatiently(
+        &self,
+        endpoint: &str,
+        extra: &[(&str, &str)],
+    ) -> Result<SubsonicResponse, SubsonicError> {
+        let mut params = self.auth_params()?;
+        params.extend(extra.iter().map(|(k, v)| ((*k).into(), (*v).into())));
+        let resp: SubsonicResponseWrapper = self
+            .http()
+            .post(format!("{}/rest/{endpoint}", self.auth.base_url))
+            .form(&params)
+            .timeout(super::media::PATIENCE)
+            .send()?
+            .json()?;
+        resp.subsonic_response.ok()
+    }
+
     // -- Artist info: koan servers offering `koanArtistInfo` --
 
     /// An artist's biography and photograph as the server resolved them.
@@ -2652,6 +2686,16 @@ pub struct SubsonicShare {
     pub created: Option<String>,
     pub expires: Option<String>,
     pub visit_count: Option<i64>,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub entry: Vec<SubsonicShareEntry>,
+}
+
+/// The file suffix and MIME type of a song in a share.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubsonicShareEntry {
+    pub suffix: Option<String>,
+    pub content_type: Option<String>,
 }
 
 /// An empty string as absent. OpenSubsonic servers send every field they
@@ -2686,6 +2730,19 @@ fn random_salt() -> Result<String, getrandom::Error> {
 
 #[cfg(test)]
 mod tests {
+    /// koan lists the shared songs, Navidrome may send none, and some servers
+    /// send null for an empty list.
+    #[test]
+    fn a_share_is_read_with_or_without_its_songs() {
+        let read = |entry: &str| -> super::SubsonicShare {
+            serde_json::from_str(&format!(r#"{{"id": "ab"{entry}}}"#)).unwrap()
+        };
+        assert!(read("").entry.is_empty());
+        assert!(read(r#", "entry": null"#).entry.is_empty());
+        let song = &read(r#", "entry": [{"id": "1", "suffix": "flac"}]"#).entry[0];
+        assert_eq!(song.suffix.as_deref(), Some("flac"));
+    }
+
     #[test]
     fn cover_sizes_round_up_to_a_bucket() {
         use super::cover_bucket;

@@ -81,7 +81,7 @@ impl ShareRow {
 }
 
 /// 128 random bits, hex: an id nobody can guess or walk.
-fn new_id() -> Result<String, DbError> {
+pub fn new_id() -> Result<String, DbError> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| {
         DbError::Io(std::io::Error::other(format!(

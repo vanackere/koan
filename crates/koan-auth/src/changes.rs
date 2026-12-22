@@ -53,6 +53,13 @@ pub fn account_mark() -> u64 {
     *account_changes().count.borrow()
 }
 
+/// Checks whether `user_id`'s account changed after `mark`. Call this each
+/// time the credential is used.
+pub fn account_changed_after(user_id: i64, mark: u64) -> bool {
+    let latest = account_changes().latest.lock();
+    latest.get(&user_id).is_some_and(|&at| at > mark)
+}
+
 /// Resolves once any account has changed after `mark`, with the mark it now
 /// stands at, to wait from next.
 pub async fn any_account_changed_since(mark: u64) -> u64 {
