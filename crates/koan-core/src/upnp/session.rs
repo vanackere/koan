@@ -37,7 +37,7 @@ use parking_lot::Mutex;
 use super::description::{Renderer, Service};
 use super::serve::{Listener, Served};
 use super::soap::{self, SoapError, arg};
-use super::{didl, xml};
+use super::{didl, sonos, xml};
 use crate::clock::Moment;
 
 const SUBSCRIPTION_SECONDS: u64 = 1800;
@@ -200,6 +200,7 @@ impl Session {
             let seen = seen.clone();
             let trust = trust.clone();
             let heard = volume.clone();
+            let sonos_player = renderer.sonos.as_ref().map(|s| s.player.clone());
             let port = crate::config::Config::cached().playback.renderer_port;
             Listener::start(
                 port,
@@ -210,7 +211,12 @@ impl Session {
                     }
                     seen.store(true, Ordering::Release);
                     let change = parse_notify(&body);
-                    if let Some(volume) = change.volume.filter(|_| known) {
+                    // While kōan sets the rooms one by one, the group volume is
+                    // not final. See `Shared::is_settling`.
+                    let settling = sonos_player
+                        .as_deref()
+                        .is_some_and(sonos::is_setting_volume);
+                    if let Some(volume) = change.volume.filter(|_| known && !settling) {
                         heard.store(u16::from(volume), Ordering::Release);
                         on_event(Event::Volume(volume));
                     }
@@ -274,7 +280,7 @@ impl Session {
         });
 
         let services: Vec<Service> = std::iter::once(shared.renderer.av_transport.clone())
-            .chain(shared.renderer.rendering_control.clone())
+            .chain(shared.volume_service().cloned())
             .collect();
         shared.trust.subscribing.store(true, Ordering::Release);
         for (i, service) in services.into_iter().enumerate() {
@@ -339,7 +345,26 @@ impl Session {
     /// The MIME type to serve a file with this extension as, or `None` when
     /// the renderer says it cannot play it.
     pub fn mime_for(&self, extension: &str) -> Option<&'static str> {
+        if self.shared.renderer.sonos.is_some() {
+            return sonos::mime_for(extension);
+        }
         didl::choose_mime(extension, &self.sink)
+    }
+
+    /// Return the reason a file or stream in a supported format exceeds a
+    /// known renderer limit, or `None` if all checks pass.
+    pub fn refuses(
+        &self,
+        extension: &str,
+        rate: u32,
+        channels: u16,
+        bits: Option<u16>,
+    ) -> Option<String> {
+        self.shared
+            .renderer
+            .sonos
+            .as_ref()?
+            .refuses(extension, rate, channels, bits)
     }
 
     /// Serve `path` and return its token, its URL and its cover's URL.
@@ -529,11 +554,37 @@ impl Session {
     }
 
     pub fn set_volume(&self, volume: u8) -> Result<(), SoapError> {
+        self.reachable()?;
+        let volume = volume.min(100);
+        if let Some(sonos) = &self.shared.renderer.sonos
+            && !sonos::players_with(&sonos.player).is_empty()
+        {
+            self.shared
+                .volume
+                .store(u16::from(volume), Ordering::Release);
+            let shared = self.shared.clone();
+            sonos::set_group_volume(&sonos.player, volume, move || shared.tell_volume());
+            return Ok(());
+        }
+        // kōan does not know the rooms, so let Sonos set the volume of each
+        // room. Do not take a snapshot at volume 0: it would lose the balance
+        // between the rooms.
+        if let Some(group) = self.shared.group_volume() {
+            let id = ("InstanceID", "0");
+            if self.volume() != Some(0) {
+                self.shared.ask(group, "SnapshotGroupVolume", &[id])?;
+            }
+            let level = volume.to_string();
+            let args = [id, ("DesiredVolume", level.as_str())];
+            self.shared.ask(group, "SetGroupVolume", &args)?;
+            self.shared
+                .volume
+                .store(u16::from(volume), Ordering::Release);
+            return Ok(());
+        }
         let Some(rc) = &self.shared.renderer.rendering_control else {
             return Ok(());
         };
-        self.reachable()?;
-        let volume = volume.min(100);
         self.shared
             .volume
             .store(u16::from(volume), Ordering::Release);
@@ -819,10 +870,50 @@ impl Shared {
         })
     }
 
+    /// Whether kōan is setting the volume of a group room by room. Until it
+    /// ends, the group volume that Sonos reports is not the requested volume.
+    fn is_settling(&self) -> bool {
+        let sonos = self.renderer.sonos.as_ref();
+        sonos.is_some_and(|s| sonos::is_setting_volume(&s.player))
+    }
+
+    /// Read the volume and report it, unless the volume was set or reported
+    /// while this read was in progress.
+    fn tell_volume(&self) {
+        let before = self.volume.load(Ordering::Acquire);
+        let Some(volume) = self.volume() else {
+            return;
+        };
+        let held = &self.volume;
+        let now = u16::from(volume);
+        if !self.is_settling()
+            && held
+                .compare_exchange(before, now, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            (self.on_event)(Event::Volume(volume));
+        }
+    }
+
+    /// The Sonos group volume service, if the renderer offers it.
+    fn group_volume(&self) -> Option<&Service> {
+        self.renderer.sonos.as_ref()?.group_volume.as_ref()
+    }
+
+    fn volume_service(&self) -> Option<&Service> {
+        self.group_volume()
+            .or(self.renderer.rendering_control.as_ref())
+    }
+
     fn volume(&self) -> Option<u8> {
-        let rc = self.renderer.rendering_control.as_ref()?;
-        let channel = [("InstanceID", "0"), ("Channel", "Master")];
-        let args = self.ask(rc, "GetVolume", &channel).ok()?;
+        let service = self.volume_service()?;
+        let args = if self.group_volume().is_some() {
+            self.ask(service, "GetGroupVolume", &[("InstanceID", "0")])
+        } else {
+            let channel = [("InstanceID", "0"), ("Channel", "Master")];
+            self.ask(service, "GetVolume", &channel)
+        }
+        .ok()?;
         arg(&args, "CurrentVolume")?
             .parse::<u32>()
             .ok()
@@ -917,6 +1008,15 @@ fn spawn_watcher(
                     Ok(snapshot) => on_event(Event::Snapshot(snapshot)),
                     Err(e) => log::debug!("upnp: {}: {e}", shared.renderer.name),
                 }
+                // The renderer sends no events, so poll for volume changes. A
+                // room that joins the group also changes the volume.
+                if polling
+                    && !shared.is_settling()
+                    && let Some(v) = shared.volume()
+                    && shared.volume.swap(u16::from(v), Ordering::AcqRel) != u16::from(v)
+                {
+                    on_event(Event::Volume(v));
+                }
             }
         });
     if let Err(e) = spawned {
@@ -1004,6 +1104,7 @@ fn spawn_renewer(shared: Arc<Shared>, renew: Receiver<()>, stop: Receiver<()>) {
                     // renewed subscription does not repeat.
                     let _ = shared.look.try_send(());
                     if let Some(volume) = shared.volume()
+                        && !shared.is_settling()
                         && shared.volume.swap(u16::from(volume), Ordering::AcqRel)
                             != u16::from(volume)
                     {
@@ -1032,6 +1133,13 @@ pub(crate) fn parse_notify(body: &str) -> Change {
         return change;
     };
     for property in set.children_named("property") {
+        // Sonos sends `GroupVolume` outside `LastChange`.
+        if let Some(volume) = property
+            .child_text("GroupVolume")
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            change.volume = Some(volume.min(100) as u8);
+        }
         let Some(last) = property.child("LastChange") else {
             continue;
         };
@@ -1089,6 +1197,18 @@ mod tests {
             Change {
                 transport: false,
                 volume: Some(37)
+            }
+        );
+    }
+
+    #[test]
+    fn a_sonos_group_sends_its_volume_bare() {
+        let body = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><GroupVolume>31</GroupVolume></e:property><e:property><GroupMute>0</GroupMute></e:property></e:propertyset>"#;
+        assert_eq!(
+            parse_notify(body),
+            Change {
+                transport: false,
+                volume: Some(31)
             }
         );
     }

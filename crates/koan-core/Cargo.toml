@@ -35,6 +35,8 @@ getrandom = "0.4"
 md5 = "0.8"
 num-bigint = "0.5"
 url = { version = "2", features = ["serde"] }
+# Sonos groups and volumes, through koan's reqwest client.
+sonos-mgr = { version = "0.2", default-features = false }
 # Async/threading
 nucleo = "0.5"
 parking_lot = "0.13"

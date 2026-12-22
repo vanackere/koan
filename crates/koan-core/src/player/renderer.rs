@@ -648,19 +648,20 @@ impl Player {
                 link.session.renderer().name,
                 extension.to_uppercase()
             );
-            log::info!("upnp: skipping {id:?}: {reason}");
-            link.refused.push(id);
-            self.shared_state
-                .update_item_state(id, ItemState::Failed(reason.clone()));
-            self.shared_state
-                .update_renderer(|o| o.problem = Some(reason.clone()));
-            return Err(PlayerError::Unplayable(reason));
+            return Err(self.renderer_refuses(id, reason));
         };
 
         let info = match info {
             Some(info) => info,
             None => buffer::probe_file(&path)?,
         };
+        let link = self.renderer.as_ref().expect("caller checked");
+        if let Some(reason) =
+            link.session
+                .refuses(&extension, info.sample_rate, info.channels, info.bit_depth)
+        {
+            return Err(self.renderer_refuses(id, reason));
+        }
         // What the renderer does with the samples is its own business; there
         // is no device rate here to compare against.
         self.shared_state.clear_output_sample_rate();
@@ -747,6 +748,19 @@ impl Player {
         Ok(())
     }
 
+    /// Mark a track as unplayable until koan switches outputs.
+    fn renderer_refuses(&mut self, id: QueueItemId, reason: String) -> PlayerError {
+        log::info!("upnp: skipping {id:?}: {reason}");
+        if let Some(link) = self.renderer.as_mut() {
+            link.refused.push(id);
+        }
+        self.shared_state
+            .update_item_state(id, ItemState::Failed(reason.clone()));
+        self.shared_state
+            .update_renderer(|o| o.problem = Some(reason.clone()));
+        PlayerError::Unplayable(reason)
+    }
+
     /// Open a session decoded and processed here, and hand the renderer the
     /// stream of it. `try_open_session` does the same for this device's
     /// output; what differs is that the encoder drains the ring, and that the
@@ -773,6 +787,15 @@ impl Player {
             channels: info.channels,
             bits: stream::Format::bits_for(info.bit_depth),
         };
+        let link = self.renderer.as_ref().expect("caller checked");
+        if let Some(reason) = link.session.refuses(
+            encoding.extension(),
+            format.rate,
+            format.channels,
+            Some(u16::from(format.bits)),
+        ) {
+            return Err(self.renderer_refuses(id, reason));
+        }
         self.shared_state.set_output_sample_rate(format.rate);
         self.shared_state.set_position_ms(seek_ms);
         self.on_track_changed(id, seek_ms);
@@ -1041,7 +1064,15 @@ impl Player {
         };
         let extension = container_of(&path);
         let link = self.renderer.as_ref().expect("checked above");
-        let Some(mime) = link.session.mime_for(&extension) else {
+        let info = buffer::probe_file(&path).ok();
+        let mime = link.session.mime_for(&extension).filter(|_| {
+            info.as_ref().is_none_or(|i| {
+                link.session
+                    .refuses(&extension, i.sample_rate, i.channels, i.bit_depth)
+                    .is_none()
+            })
+        });
+        let Some(mime) = mime else {
             // Left for the end of this track, where it is skipped with a
             // reason; until what follows changes, not looked at again.
             if let Some((_, session)) = self.on_renderer()
@@ -1051,9 +1082,7 @@ impl Player {
             }
             return;
         };
-        let duration = buffer::probe_file(&path)
-            .map(|i| i.duration_ms)
-            .unwrap_or(0);
+        let duration = info.map_or(0, |i| i.duration_ms);
         let (token, url, art) = link.session.serve(&path, mime, &extension);
         let metadata = self.didl_for(next_id, &path, &url, &art, mime, true, duration);
         let Some((link, session)) = self.on_renderer() else {
@@ -1802,6 +1831,80 @@ mod tests {
         rig
     }
 
+    /// Play to the fake as the Sonos player `player`.
+    fn connect_sonos(r: &mut Rig, player: &str) {
+        r.player.process_command(PlayerCommand::UseRenderer(None));
+        let connection =
+            upnp::open(r.fake.sonos(player, true), &r.player.command_sender()).unwrap();
+        r.player
+            .process_command(PlayerCommand::UseRenderer(Some(Box::new(connection))));
+    }
+
+    /// This profile keeps the file's 96 kHz rate, so koan skips the stream.
+    #[test]
+    fn a_processed_stream_keeps_to_what_a_sonos_player_takes() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        let hires = r._dir.path().join("hires.wav");
+        crate::test_utils::generate_wav(&hires, 96_000, 2, 1.0, 16);
+        let hires = item(hires, "hires");
+        let id = hires.id;
+        r.player
+            .process_command(PlayerCommand::AddToPlaylist(vec![hires]));
+        connect_sonos(&mut r, "RINCON_PROCESSED");
+        with_renderer_profile(&mut r);
+        r.player.process_command(PlayerCommand::Play(id));
+        assert_eq!(r.count("SetAVTransportURI"), 0, "never handed over");
+        assert!(matches!(
+            r.player.shared_state.get_item(id).unwrap().state,
+            ItemState::Failed(_)
+        ));
+    }
+
+    /// The rooms keep their balance through a fade to silence and back, until
+    /// the volume of one of them changes elsewhere.
+    #[test]
+    fn a_sonos_groups_balance_survives_a_fade_to_silence() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        let other = FakeRenderer::start(WAV, true, true);
+        let lead = r.fake.sonos("RINCON_FADE1", true);
+        let follower = other.sonos("RINCON_FADE2", true);
+        let state = format!(
+            r#"<ZoneGroupState><ZoneGroups><ZoneGroup Coordinator="RINCON_FADE1" ID="1"><ZoneGroupMember UUID="RINCON_FADE1" Location="{}" ZoneName="Den"/><ZoneGroupMember UUID="RINCON_FADE2" Location="{}" ZoneName="Attic"/></ZoneGroup></ZoneGroups></ZoneGroupState>"#,
+            lead.location, follower.location,
+        );
+        r.fake.set_groups(&state);
+        other.set_groups(&state);
+        r.player.process_command(PlayerCommand::UseRenderer(None));
+        let lead = upnp::sonos::resolve(lead).unwrap();
+        let connection = upnp::open(lead, &r.player.command_sender()).unwrap();
+        r.player
+            .process_command(PlayerCommand::UseRenderer(Some(Box::new(connection))));
+
+        r.fake.state.lock().volume = 20;
+        other.state.lock().volume = 60;
+        let mut fade = |volumes: &[u8], ends: (u8, u8)| {
+            for volume in volumes {
+                r.player.set_renderer_volume(*volume);
+            }
+            let fake = r.fake.clone();
+            let now = || (fake.state.lock().volume, other.state.lock().volume);
+            r.pump_until(|_| now() == ends && !upnp::sonos::is_setting_volume("RINCON_FADE1"));
+        };
+        fade(&[40], (20, 60));
+        fade(&[20, 5, 0], (0, 0));
+        fade(&[40], (20, 60));
+        other.state.lock().volume = 20;
+        fade(&[10], (10, 10));
+
+        // A volume change made in another app shows in kōan.
+        r.fake.group_volume_moved(70);
+        r.pump_until(|p| {
+            p.shared_state
+                .renderer()
+                .is_some_and(|o| o.volume == Some(70))
+        });
+    }
+
     /// Check that Output reports a connection problem when a firewall blocks
     /// track requests and the renderer stops at once.
     #[test]
@@ -1822,6 +1925,44 @@ mod tests {
                 .is_some_and(|o| o.problem.is_some_and(|w| w.contains("cannot fetch")))
         });
         assert_eq!(r.state(), PlaybackState::Paused);
+    }
+
+    /// koan sends playable files and group volume changes to Sonos. It
+    /// skips unsupported files before handover and gives the reason.
+    #[test]
+    fn a_sonos_group_skips_what_it_cannot_play() {
+        let mut r = rig(WAV, true, &["a.wav", "b.wav"]);
+        let hires = r._dir.path().join("hires.wav");
+        crate::test_utils::generate_wav(&hires, 96_000, 2, 1.0, 16);
+        let hires = item(hires, "hires");
+        let hires_id = hires.id;
+        r.player
+            .process_command(PlayerCommand::AddToPlaylist(vec![hires]));
+        r.player.process_command(PlayerCommand::UseRenderer(None));
+        let connection = upnp::open(
+            r.fake.sonos("RINCON_PLAYER", true),
+            &r.player.command_sender(),
+        )
+        .unwrap();
+        r.player
+            .process_command(PlayerCommand::UseRenderer(Some(Box::new(connection))));
+
+        r.player.process_command(PlayerCommand::Play(r.ids[0]));
+        r.pump_until(|p| p.renderer_loaded());
+
+        r.player.set_renderer_volume(42);
+        assert_eq!(r.fake.state.lock().volume, 42);
+        let actions = r.fake.actions();
+        assert!(actions.iter().any(|a| a == "SetGroupVolume"), "{actions:?}");
+        assert!(!actions.iter().any(|a| a == "SetVolume"), "{actions:?}");
+
+        let loads = r.count("SetAVTransportURI");
+        r.player.process_command(PlayerCommand::Play(hires_id));
+        assert_eq!(r.count("SetAVTransportURI"), loads, "never handed over");
+        match r.player.shared_state.get_item(hires_id).unwrap().state {
+            ItemState::Failed(reason) => assert!(reason.contains("96 kHz"), "{reason}"),
+            other => panic!("expected it refused, got {other:?}"),
+        }
     }
 
     impl Rig {

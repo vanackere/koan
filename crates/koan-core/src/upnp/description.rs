@@ -2,11 +2,14 @@
 
 use url::Url;
 
+use super::sonos::Sonos;
 use super::xml::{self, Element};
 
 pub const AV_TRANSPORT: &str = "urn:schemas-upnp-org:service:AVTransport:1";
 pub const RENDERING_CONTROL: &str = "urn:schemas-upnp-org:service:RenderingControl:1";
 pub const CONNECTION_MANAGER: &str = "urn:schemas-upnp-org:service:ConnectionManager:1";
+pub const ZONE_GROUP_TOPOLOGY: &str = "urn:schemas-upnp-org:service:ZoneGroupTopology:1";
+pub const GROUP_RENDERING_CONTROL: &str = "urn:schemas-upnp-org:service:GroupRenderingControl:1";
 
 /// A MediaRenderer, as its description describes it.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,6 +30,8 @@ pub struct Renderer {
     /// Advertises OpenHome services, which hold a playlist on the renderer.
     /// Recorded for later; koan drives AVTransport either way.
     pub openhome: bool,
+    /// Set for a Sonos player, which may be one of a group.
+    pub sonos: Option<Sonos>,
 }
 
 impl Renderer {
@@ -56,10 +61,13 @@ pub fn parse_device(doc: &str, location: &Url) -> Result<Option<Renderer>, Strin
         .and_then(|b| Url::parse(b).ok())
         .unwrap_or_else(|| location.clone());
     let openhome = mentions_openhome(&root);
-    let Some(device) = root.child("device").and_then(renderer_device) else {
+    let Some(top) = root.child("device") else {
         return Ok(None);
     };
-    let service = |kind: &str| -> Option<Service> {
+    let Some(device) = renderer_device(top) else {
+        return Ok(None);
+    };
+    let service_in = |device: &Element, kind: &str| -> Option<Service> {
         // A `:2` renderer still answers `:1` requests; match on the name.
         let prefix = kind.trim_end_matches(":1");
         device
@@ -78,13 +86,34 @@ pub fn parse_device(doc: &str, location: &Url) -> Result<Option<Renderer>, Strin
                 })
             })
     };
+    let service = |kind: &str| service_in(device, kind);
     let Some(av_transport) = service(AV_TRANSPORT) else {
         return Ok(None);
     };
+    // The Sonos player is the root device and embeds the renderer.
+    let sonos = service_in(top, ZONE_GROUP_TOPOLOGY)
+        .filter(|_| {
+            top.child_text("deviceType")
+                .is_some_and(|t| t.contains(":device:ZonePlayer:"))
+        })
+        .and_then(|topology| {
+            Some(Sonos {
+                player: top.child_text("UDN")?.strip_prefix("uuid:")?.to_string(),
+                topology,
+                group_volume: service(GROUP_RENDERING_CONTROL),
+                // All players report `swGen` from S2 onwards.
+                generation: match top.child_text("swGen").and_then(|g| g.parse::<u32>().ok()) {
+                    Some(2..) => sonos_mgr::Generation::S2,
+                    _ => sonos_mgr::Generation::S1,
+                },
+            })
+        });
+    // The renderer's own name is its address and model; people know the room.
+    let room = top.child_text("roomName").filter(|_| sonos.is_some());
     Ok(Some(Renderer {
         udn: device.child_text("UDN").unwrap_or_default().to_string(),
-        name: device
-            .child_text("friendlyName")
+        name: room
+            .or_else(|| device.child_text("friendlyName"))
             .filter(|n| !n.is_empty())
             .unwrap_or("Renderer")
             .to_string(),
@@ -102,6 +131,7 @@ pub fn parse_device(doc: &str, location: &Url) -> Result<Option<Renderer>, Strin
         connection_manager: service(CONNECTION_MANAGER),
         gapless: false,
         openhome,
+        sonos,
     }))
 }
 
@@ -173,6 +203,26 @@ mod tests {
             "http://10.0.0.5:8080/upnp/control/avt"
         );
         assert!(r.openhome);
+    }
+
+    #[test]
+    fn a_sonos_player_is_known_by_its_room() {
+        let location = Url::parse("http://192.168.1.30:1400/xml/device_description.xml").unwrap();
+        let doc = include_str!("fixtures/sonos-device.xml");
+        let r = parse_device(doc, &location).unwrap().unwrap();
+        assert_eq!(r.name, "Kitchen");
+        assert_eq!(r.udn, "uuid:RINCON_KITCHEN01400_MR");
+        let sonos = r.sonos.unwrap();
+        assert_eq!(sonos.player, "RINCON_KITCHEN01400");
+        assert_eq!(sonos.generation, sonos_mgr::Generation::S2);
+        assert_eq!(
+            sonos.topology.control.as_str(),
+            "http://192.168.1.30:1400/ZoneGroupTopology/Control"
+        );
+        assert_eq!(
+            sonos.group_volume.unwrap().control.as_str(),
+            "http://192.168.1.30:1400/MediaRenderer/GroupRenderingControl/Control"
+        );
     }
 
     #[test]

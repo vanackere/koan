@@ -4796,6 +4796,7 @@ dependencies = [
  "sha2 0.11.3",
  "sift-music",
  "socket2",
+ "sonos-mgr",
  "subtle",
  "symphonia",
  "symphonia-common",
@@ -9118,6 +9119,18 @@ checksum = "6c82ecb6d3ec0fdcb95f7888314ae961077031c05fb6977ed0f27dab5433f17b"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sonos-mgr"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "97f82b59cf8f9f2df202df408a5ee6301ed38c61d48e4d3213acc29e94c8fe18"
+dependencies = [
+ "log",
+ "roxmltree",
+ "thiserror 2.0.24",
+ "url",
 ]
 
 [[package]]

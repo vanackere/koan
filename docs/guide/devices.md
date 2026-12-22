@@ -352,6 +352,24 @@ asks whether kōan may use the local network, the first time it looks; if
 no amplifier or other kōan appears, check System Settings → Privacy &
 Security → Local Network and turn kōan on. The desktop app says so in its output menu when macOS has refused it. A build of the desktop app started from a terminal rather than from its app has the terminal's permission instead, which a terminal is usually never given; `mise run gui:run` launches it as an app of its own for that reason. Android searches when Now Playing opens and once a minute while the app is on screen; see [Android](android.md). The iPhone searches when the output picker opens; the first search brings up iOS's local network prompt, and if no amplifier appears, check Settings → Privacy & Security → Local Network and turn kōan on.
 
+### Sonos
+
+Output lists Sonos speakers by room, with one entry per group, such as
+`Kitchen + Bathroom`. A stereo pair or home theatre counts as one room.
+Group and ungroup rooms in the Sonos app. The volume slider controls the
+whole group.
+
+- **Stereo files up to 48 kHz and 24 bits** play unchanged in FLAC, ALAC,
+  AAC, MP3 and Ogg Vorbis. WAV, AIFF and all S1 playback stop at 16 bits.
+  kōan skips files beyond these limits and shows the reason in the queue.
+- **UPnP must be on** in the Sonos app's connection security settings, as it is
+  by default.
+- **Speakers on a separate network**, such as a smart home network, need
+  access to the device you play from. Set
+  [`renderer_port`](../reference/configuration.md) and open those ports.
+- **Regrouping while kōan plays** can stop the music. Pick the group again under
+  Output.
+
 ## Controlling and moving
 
 Picking a device controls it. This device pauses, and the transport, the queue

@@ -218,21 +218,34 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
     f(STORE.lock().get_or_insert_with(Store::default))
 }
 
-/// The renderers on the network, by name. One with a session open is there
-/// whatever its announcements say, until the session loses it.
+/// Network renderers by name, with one entry per Sonos group.
 pub fn renderers() -> Vec<Renderer> {
+    outputs()
+        .into_iter()
+        .map(|(renderer, _)| renderer)
+        .collect()
+}
+
+/// Like `renderers`, with the rooms of each known Sonos group.
+pub fn outputs() -> Vec<(Renderer, Vec<super::sonos::Room>)> {
+    let mut list = super::sonos::outputs(present());
+    list.sort_by_key(|(r, _)| r.name.to_lowercase());
+    list
+}
+
+/// Every renderer on the network, including each member of a Sonos group. A
+/// renderer with an open session stays in the list until the session loses the
+/// connection, even if its announcements stop.
+pub(super) fn present() -> Vec<Renderer> {
     let now = Instant::now();
     let open = with_sessions();
-    let mut list: Vec<Renderer> = with(|s| {
+    with(|s| {
         s.renderers
             .iter()
             .filter(|(udn, k)| k.expires > now || open.contains(*udn))
-            .map(|(_, k)| k)
-            .map(|k| k.renderer.clone())
+            .map(|(_, k)| k.renderer.clone())
             .collect()
-    });
-    list.sort_by_key(|r| r.name.to_lowercase());
-    list
+    })
 }
 
 /// The renderers a session is open with.
@@ -279,7 +292,7 @@ pub fn playing_uri(renderer: &Renderer) -> Option<String> {
 /// answers is there. Each has a thread of its own, as one switched off keeps
 /// its asker waiting.
 fn ask_known() {
-    let listed = renderers();
+    let listed = present();
     let mut lapsed: Vec<Remembered> = with(|s| {
         s.renderers
             .values()
@@ -306,7 +319,7 @@ fn ask_known() {
 }
 
 /// Ask `renderer` whether it is in use. An answer renews it.
-fn ask_busy(renderer: &Renderer) {
+pub(super) fn ask_busy(renderer: &Renderer) {
     let Some(busy) = in_use(renderer) else {
         return;
     };
@@ -380,9 +393,15 @@ pub fn find(udn: &str) -> Option<Renderer> {
     with(|s| s.renderers.get(udn).map(|k| k.renderer.clone()))
 }
 
+/// Register a renderer found without an announcement.
+pub(crate) fn found(renderer: Renderer) {
+    remember(renderer, DEFAULT_MAX_AGE);
+}
+
 /// Add or refresh a renderer, as if it had announced itself.
 pub fn remember(renderer: Renderer, max_age: Duration) {
     let udn = renderer.udn.clone();
+    let is_sonos = renderer.sonos.is_some();
     let changed = with(|s| {
         let now = Instant::now();
         let changed = s
@@ -404,6 +423,26 @@ pub fn remember(renderer: Renderer, max_age: Duration) {
     });
     if changed {
         crate::signal::engine_changed().bump();
+        if is_sonos {
+            refresh_groups();
+        }
+    }
+}
+
+/// Refresh group membership for known Sonos players.
+fn refresh_groups() {
+    let players = || -> Vec<Renderer> {
+        let now = Instant::now();
+        with(|s| {
+            s.renderers
+                .values()
+                .filter(|k| k.expires > now && k.renderer.sonos.is_some())
+                .map(|k| k.renderer.clone())
+                .collect()
+        })
+    };
+    if !players().is_empty() {
+        super::sonos::refresh(players);
     }
 }
 
@@ -460,6 +499,7 @@ pub fn search() {
         renderers().len()
     );
     ask_known();
+    refresh_groups();
     set_blocked(send_search(&interfaces) == Sent::Refused);
     let repeats = thread::Builder::new()
         .name("koan-ssdp-repeat".into())
@@ -568,7 +608,10 @@ pub fn returned() {
         });
         s.stands(searched, listening, now)
     });
-    if !stands {
+    if stands {
+        // Sonos sends no announcement when groups change, so read them again.
+        refresh_groups();
+    } else {
         search();
     }
 }
@@ -674,7 +717,7 @@ impl Message {
             .map(|(k, v)| (k.trim().to_ascii_uppercase(), v.trim()))
             .collect();
         let header = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| *v);
-        let udn = header("USN")?.split("::").next()?.to_string();
+        let udn = super::sonos::renderer_udn(header("USN")?.split("::").next()?.to_string());
         if !udn.starts_with("uuid:") {
             return None;
         }
