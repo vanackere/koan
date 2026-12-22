@@ -9,8 +9,12 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import cc.blit.koan.engine.EngineMirror
 import cc.blit.koan.ffi.OutputChoice
+import cc.blit.koan.ffi.OutputsInfo
+import java.util.concurrent.Executor
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -27,6 +31,7 @@ import kotlinx.coroutines.launch
 class OutputRouter(context: Context, private val engine: EngineMirror, private val shared: OutputRoutes, scope: CoroutineScope) {
     private val router = MediaRouter2.getInstance(context)
     private val routes = MutableStateFlow(emptyList<MediaRoute2Info>())
+    private var closed = false
 
     private val found = object : MediaRouter2.RouteCallback() {
         override fun onRoutesAdded(added: List<MediaRoute2Info>) = list()
@@ -50,12 +55,29 @@ class OutputRouter(context: Context, private val engine: EngineMirror, private v
     init {
         val main = ContextCompat.getMainExecutor(context)
         router.registerTransferCallback(main, transfers)
-        router.registerRouteCallback(main, found, RouteDiscoveryPreference.Builder(listOf(OutputRouteService.FEATURE), false).build())
+        listen(main, scan = false)
         shared.active.value = true
         list()
+        // The system binds the service and lists its routes only during an
+        // active scan or while a session is open. The switcher starts a scan
+        // when it opens. When the listener picks a renderer in the app, kōan
+        // must start a scan to open the session.
+        scope.launch {
+            combine(engine.outputs, shared.controller) { outputs, controller -> playing(outputs).takeIf { controller == null } }
+                .distinctUntilChanged()
+                .collectLatest { udn ->
+                    if (udn == null) return@collectLatest
+                    listen(main, scan = true)
+                    try {
+                        delay(SCAN_MS)
+                    } finally {
+                        listen(main, scan = false)
+                    }
+                }
+        }
         scope.launch {
             combine(engine.outputs, routes) { outputs, routes ->
-                val udn = (outputs?.takeIf { it.owner == null }?.current as? OutputChoice.Renderer)?.udn
+                val udn = playing(outputs)
                 udn to routes.firstOrNull { it.extras?.getString(OutputRouteService.OUTPUT) == udn }
             }
                 // React when another renderer is picked or when its route
@@ -65,11 +87,26 @@ class OutputRouter(context: Context, private val engine: EngineMirror, private v
         }
     }
 
+    /** Request the routes of kōan. A new request replaces the previous one. */
+    private fun listen(main: Executor, scan: Boolean) {
+        if (closed) return
+        router.registerRouteCallback(main, found, RouteDiscoveryPreference.Builder(listOf(OutputRouteService.FEATURE), scan).build())
+    }
+
+    /** The renderer this phone plays to. */
+    private fun playing(outputs: OutputsInfo?) = (outputs?.takeIf { it.owner == null }?.current as? OutputChoice.Renderer)?.udn
+
     private fun list() {
         routes.value = router.routes
     }
 
+    private companion object {
+        /** How long to scan before giving up, if the service or the renderer does not respond. */
+        const val SCAN_MS = 10_000L
+    }
+
     fun close() {
+        closed = true
         shared.active.value = false
         shared.controller.value = null
         router.unregisterRouteCallback(found)
