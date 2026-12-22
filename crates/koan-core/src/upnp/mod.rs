@@ -171,7 +171,7 @@ fn resume_onto(
         Some(false) => {}
         Some(true)
             if discovery::playing_uri(&renderer)
-                .is_some_and(|uri| served_from_here(&renderer, &uri) && !still_served(&uri)) =>
+                .is_some_and(|uri| left_by_a_run_here(&renderer, &uri)) =>
         {
             log::info!(
                 "upnp: {} is still on what a kōan here sent it; taking it back",
@@ -189,6 +189,12 @@ fn resume_onto(
     open(renderer, player)
         .inspect_err(|e| log::info!("upnp: could not go back to {udn}: {e}"))
         .ok()
+}
+
+/// Whether a previous koan run on this machine gave `renderer` the local
+/// or server URL `uri` and ended without stopping it.
+fn left_by_a_run_here(renderer: &Renderer, uri: &str) -> bool {
+    served_from_here(renderer, uri) && !still_served(uri) || crate::remote::media::given_here(uri)
 }
 
 /// Whether `uri` is one a kōan on this machine served `renderer`: a track's
@@ -330,5 +336,28 @@ mod tests {
 
         fake.press_stop(0);
         assert!(resume_onto(&renderer.udn, window, now, &tx).is_some());
+    }
+
+    /// After a crash, koan reconnects to a speaker still playing its server
+    /// URL to avoid duplicate playback here. It leaves the speaker alone if
+    /// another device supplied the URL.
+    #[test]
+    fn a_speaker_still_on_our_track_from_the_server_is_gone_back_to() {
+        crate::config::isolate_config_for_tests();
+        let fake = fake::FakeRenderer::start("http-get:*:audio/wav:*", true, false);
+        let renderer = fake.renderer();
+        discovery::remember(renderer.clone(), std::time::Duration::from_secs(60));
+        let (tx, _rx) = crossbeam_channel::unbounded();
+        let window = std::time::Duration::from_secs(1);
+        let now = CHOICE.load(std::sync::atomic::Ordering::Acquire);
+
+        // No server listens on port 1, which simulates a kōan run that has
+        // ended.
+        let ours = "http://127.0.0.1:9/share/ours/1.flac";
+        crate::remote::media::note_given_for_tests(ours, 1);
+        fake.play_foreign(ours);
+        assert!(resume_onto(&renderer.udn, window, now, &tx).is_some());
+        fake.play_foreign("http://127.0.0.1:9/share/anothers/1.flac");
+        assert!(resume_onto(&renderer.udn, window, now, &tx).is_none());
     }
 }

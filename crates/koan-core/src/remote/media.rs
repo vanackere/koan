@@ -324,6 +324,11 @@ fn note_given(path: &Path, url: &str, port: u16) {
     }
 }
 
+#[cfg(test)]
+pub(crate) fn note_given_for_tests(url: &str, port: u16) {
+    note_given(&given_file(), url, port);
+}
+
 /// Checks whether this device offered `uri` and its listener has gone away.
 /// If the port still answers, assume another kōan instance still uses the URL.
 pub fn given_here(uri: &str) -> bool {
