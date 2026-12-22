@@ -1,0 +1,1 @@
+- **Output warns when a UPnP renderer cannot connect.** Playback used to stop without explanation when a firewall blocked the renderer. Set `renderer_port` under `[playback]` to choose which ports to allow through the firewall.

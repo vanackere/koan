@@ -157,6 +157,8 @@ struct Shared {
     /// What each file's token has been sent of it.
     sent: Mutex<HashMap<String, Parts>>,
     port: Arc<AtomicU16>,
+    /// The configured first port, or 0 for an ephemeral port: see `bind`.
+    first_port: u16,
     /// Told when `port` is another one.
     on_moved: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// Has the listener find its own port taken when it opens it again.
@@ -170,6 +172,8 @@ struct Shared {
     /// hold its connection slot until TCP gives up. Never locked with `tracks`.
     open: Mutex<Vec<(String, u64, TcpStream)>>,
     next_open: std::sync::atomic::AtomicU64,
+    /// Whether the renderer has requested a track.
+    fetched: AtomicBool,
 }
 
 impl Shared {
@@ -240,9 +244,13 @@ fn reopen(shared: &Shared) -> Option<TcpListener> {
         } else {
             tries
         };
-        let wanted = if tries < REOPEN_TRIES { port } else { 0 };
-        let opened =
-            TcpListener::bind(("0.0.0.0", wanted)).and_then(|l| Ok((l.local_addr()?.port(), l)));
+        // Another port must also be one the firewall lets through.
+        let (wanted, bound) = if tries < REOPEN_TRIES {
+            (port, TcpListener::bind(("0.0.0.0", port)))
+        } else {
+            (shared.first_port, bind(shared.first_port))
+        };
+        let opened = bound.and_then(|l| Ok((l.local_addr()?.port(), l)));
         match opened {
             Ok((now, listener)) => {
                 if now != port {
@@ -266,15 +274,16 @@ fn reopen(shared: &Shared) -> Option<TcpListener> {
 }
 
 impl Listener {
-    /// Bind an ephemeral port on every interface. Which address a renderer
-    /// reaches it on is worked out per renderer: see `local_ip_towards`.
-    pub fn start(on_event: EventSink) -> std::io::Result<Self> {
-        let listener = TcpListener::bind(("0.0.0.0", 0))?;
+    /// Bind on all interfaces starting at `first_port`, or use an ephemeral
+    /// port for 0. `local_ip_towards` picks the address for each renderer.
+    pub fn start(first_port: u16, on_event: EventSink) -> std::io::Result<Self> {
+        let listener = bind(first_port)?;
         let port = listener.local_addr()?.port();
         let shared = Arc::new(Shared {
             tracks: Mutex::new(HashMap::new()),
             sent: Mutex::default(),
             port: Arc::new(AtomicU16::new(port)),
+            first_port,
             on_moved: Mutex::new(None),
             #[cfg(test)]
             port_taken: AtomicBool::new(false),
@@ -283,6 +292,7 @@ impl Listener {
             connections: AtomicUsize::new(0),
             open: Mutex::new(Vec::new()),
             next_open: Default::default(),
+            fetched: AtomicBool::new(false),
         });
         #[cfg(test)]
         let socket = listener.try_clone()?;
@@ -379,6 +389,12 @@ impl Listener {
         let _ = TcpStream::connect(("127.0.0.1", self.port()));
     }
 
+    /// Returns true after the first track request. If the renderer stops
+    /// before then, kōan reports a connection problem.
+    pub fn fetched(&self) -> bool {
+        self.shared.fetched.load(Ordering::Acquire)
+    }
+
     /// Mint a token for `served`. The token alone names the file; the
     /// extension on the path is there for renderers that look at one.
     pub fn add(&self, served: Served) -> String {
@@ -412,6 +428,24 @@ impl Listener {
     pub fn revoke(&self, keep: &[&str]) {
         self.shared.drop_tokens(keep);
     }
+}
+
+/// Number of ports to try from the configured port. kōan opens a new session
+/// before closing the old one, and other instances may run here.
+const PORTS: u16 = 10;
+
+fn bind(first: u16) -> std::io::Result<TcpListener> {
+    if first == 0 {
+        return TcpListener::bind(("0.0.0.0", 0));
+    }
+    let mut last = None;
+    for port in first..=first.saturating_add(PORTS - 1) {
+        match TcpListener::bind(("0.0.0.0", port)) {
+            Ok(listener) => return Ok(listener),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.expect("at least one port tried"))
 }
 
 impl Drop for Listener {
@@ -536,6 +570,7 @@ fn handle(shared: &Shared, mut stream: TcpStream) -> std::io::Result<()> {
     match (req.method.as_str(), route) {
         ("GET" | "HEAD", "t") => {
             let token = rest.split('.').next().unwrap_or_default();
+            shared.fetched.store(true, Ordering::Release);
             // Listed before the token is looked up, so a token dropped in
             // between is either missing here or ends this connection.
             let _serving = shared.serving(&stream, token);
@@ -667,6 +702,33 @@ fn serve_file(
 mod tests {
     use super::*;
 
+    /// Check that the second listener takes the next free port and that each
+    /// listener records track requests independently.
+    #[test]
+    fn a_configured_port_is_kept_to_a_range() {
+        let free = TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        // Leave enough ports above the first one for the whole range.
+        let first = free.local_addr().unwrap().port().min(u16::MAX - PORTS);
+        drop(free);
+        let one = Listener::start(first, Box::new(|_, _| {})).unwrap();
+        let two = Listener::start(first, Box::new(|_, _| {})).unwrap();
+        for port in [one.port(), two.port()] {
+            assert!((first..first + PORTS).contains(&port), "{port}");
+        }
+        assert_ne!(one.port(), two.port());
+
+        let ask = |method: &str, path: &str| {
+            let mut client = TcpStream::connect(("127.0.0.1", one.port())).unwrap();
+            write!(client, "{method} {path} HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+            let _ = client.read_to_end(&mut Vec::new());
+        };
+        ask("NOTIFY", "/events/");
+        assert!(!one.fetched(), "an event is no track");
+        ask("GET", "/t/unknown.flac");
+        assert!(one.fetched());
+        assert!(!two.fetched());
+    }
+
     fn get(port: u16, request: &str) -> Vec<u8> {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
         stream.write_all(request.as_bytes()).unwrap();
@@ -690,7 +752,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("big.flac");
         std::fs::write(&path, vec![0u8; 16 << 20]).unwrap();
-        let listener = Listener::start(Box::new(|_, _| {})).unwrap();
+        let listener = Listener::start(0, Box::new(|_, _| {})).unwrap();
         let token = listener.add(Served::File {
             path,
             mime: "audio/flac".into(),
@@ -732,7 +794,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("big.flac");
         std::fs::write(&path, vec![0u8; 16 << 20]).unwrap();
-        let listener = Listener::start(Box::new(|_, _| {})).unwrap();
+        let listener = Listener::start(0, Box::new(|_, _| {})).unwrap();
         let token = listener.add(Served::File {
             path: path.clone(),
             mime: "audio/flac".into(),
@@ -767,7 +829,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.flac");
         std::fs::write(&path, b"0123456789").unwrap();
-        let listener = Listener::start(Box::new(|_, _| {})).unwrap();
+        let listener = Listener::start(0, Box::new(|_, _| {})).unwrap();
         let token = listener.add(Served::File {
             path,
             mime: "audio/flac".into(),
@@ -828,7 +890,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.flac");
         std::fs::write(&path, b"0123456789").unwrap();
-        let listener = Listener::start(Box::new(|_, _| {})).unwrap();
+        let listener = Listener::start(0, Box::new(|_, _| {})).unwrap();
         let token = listener.add(Served::File {
             path,
             mime: "audio/flac".into(),
@@ -867,9 +929,12 @@ mod tests {
     #[test]
     fn notify_reaches_the_sink() {
         let (tx, rx) = crossbeam_channel::bounded(1);
-        let listener = Listener::start(Box::new(move |sid, body| {
-            tx.send((sid.to_string(), body)).unwrap();
-        }))
+        let listener = Listener::start(
+            0,
+            Box::new(move |sid, body| {
+                tx.send((sid.to_string(), body)).unwrap();
+            }),
+        )
         .unwrap();
         let body = "<e:propertyset/>";
         let (head, _) = split(&get(
