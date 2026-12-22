@@ -464,7 +464,7 @@ struct PlaylistGroup {
 
 extension PlaylistEntry {
     /// A row the playlist's grouping leaves without a heading above it: on no
-    /// record, or a single.
+    /// record, or alone on its record.
     var standsAlone: Bool { run == .alone || run == .single }
 
     /// Under headings, a row in a record's run leaves the record and its

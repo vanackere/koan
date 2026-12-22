@@ -573,7 +573,6 @@ fn lines_of(entries: &[PlaylistEntry], grouped: bool) -> (Vec<Line>, Vec<RunRole
             album_id: e.track.album_id,
             album: &e.track.album_title,
             album_artist: &e.track.album_artist_name,
-            title: &e.track.title,
         })
         .collect();
     let runs = record_runs(&records);

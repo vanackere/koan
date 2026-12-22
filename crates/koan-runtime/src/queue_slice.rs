@@ -124,15 +124,14 @@ impl Library {
 /// Each row's place among the records of the queue, as the library now files
 /// its tracks.
 fn runs<'a>(
-    rows: impl Iterator<Item = (Option<i64>, &'a str, &'a str, &'a str)>,
+    rows: impl Iterator<Item = (Option<i64>, &'a str, &'a str)>,
     joins: &Joins,
 ) -> Vec<RunRole> {
     let records: Vec<RecordOf> = rows
-        .map(|(track, album, album_artist, title)| RecordOf {
+        .map(|(track, album, album_artist)| RecordOf {
             album_id: joins.place(track).album_id,
             album,
             album_artist,
-            title,
         })
         .collect();
     record_runs(&records).into_iter().map(Into::into).collect()
@@ -190,10 +189,10 @@ impl QueueSender {
             let track_ids: Vec<i64> = readings.iter().filter_map(|r| r.db_id).collect();
             base.joins = joins(&track_ids);
             let runs = runs(
-                readings.iter().zip(&base.items).map(|(r, sent)| {
-                    let (album, artist, title) = (&sent.album, &sent.album_artist, &sent.title);
-                    (r.db_id, album.as_str(), artist.as_str(), title.as_str())
-                }),
+                readings
+                    .iter()
+                    .zip(&base.items)
+                    .map(|(r, sent)| (r.db_id, sent.album.as_str(), sent.album_artist.as_str())),
                 &base.joins,
             );
             base.library = readings
@@ -237,14 +236,9 @@ impl QueueSender {
         let track_ids: Vec<i64> = entries.iter().filter_map(|e| e.db_id).collect();
         let joins = joins(&track_ids);
         let runs = runs(
-            entries.iter().map(|e| {
-                (
-                    e.db_id,
-                    e.album.as_str(),
-                    e.album_artist.as_str(),
-                    e.title.as_str(),
-                )
-            }),
+            entries
+                .iter()
+                .map(|e| (e.db_id, e.album.as_str(), e.album_artist.as_str())),
             &joins,
         );
         let items: Vec<QueueItem> = entries
@@ -446,14 +440,9 @@ mod tests {
         let ids: Vec<i64> = entries.iter().filter_map(|e| e.db_id).collect();
         let j = joins(&ids);
         let runs = runs(
-            entries.iter().map(|e| {
-                (
-                    e.db_id,
-                    e.album.as_str(),
-                    e.album_artist.as_str(),
-                    e.title.as_str(),
-                )
-            }),
+            entries
+                .iter()
+                .map(|e| (e.db_id, e.album.as_str(), e.album_artist.as_str())),
             &j,
         );
         entries

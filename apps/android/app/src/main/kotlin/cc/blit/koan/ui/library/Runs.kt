@@ -5,9 +5,10 @@ import cc.blit.koan.ffi.RunRole
 /** A grouped list's rows as the engine marked them (`helpers::record_runs`): a record's run, or a row on its own. */
 sealed interface RunPiece<T> {
     /**
-     * A row on its own. `single` is a row drawn as its own record, with its
-     * sleeve and artist: one on no record or a single, as the Apple apps draw
-     * them. A row that continues a run nothing opened is not.
+     * A row on its own. `single` is true for a track without a record, or for
+     * the only track of a run. Its row shows the sleeve and the artist, as in
+     * the Apple apps. `single` is false for a row that continues a run whose
+     * first row is missing.
      */
     data class Alone<T>(val row: T, val single: Boolean) : RunPiece<T>
 
