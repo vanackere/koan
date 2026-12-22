@@ -3,6 +3,7 @@ package cc.blit.koan.playback
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -10,6 +11,9 @@ import androidx.media3.common.SimpleBasePlayer
 import androidx.media3.common.util.UnstableApi
 import cc.blit.koan.engine.EngineMirror
 import cc.blit.koan.ffi.KoanEngine
+import cc.blit.koan.ffi.KoanException
+import cc.blit.koan.ffi.OutputChoice
+import cc.blit.koan.ffi.OutputsInfo
 import cc.blit.koan.ffi.PlayState
 import cc.blit.koan.ffi.QueueItem
 import cc.blit.koan.ffi.RepeatMode
@@ -21,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -29,8 +34,10 @@ import kotlinx.coroutines.launch
  * Nothing plays through Media3: the engine owns decoding and output. This
  * player reports the engine's queue and playhead, and turns the session's
  * commands (the notification, headset buttons, Bluetooth, Android Auto) into
- * engine calls. It lives on the main looper, as Media3 requires, and `scope`
- * must run there too.
+ * engine calls. While the music plays on a renderer that reports a volume, the
+ * media session is a remote one. The phone's volume keys then set the volume of
+ * the renderer, even with the screen off. It lives on the main looper, as
+ * Media3 requires, and `scope` must run there too.
  */
 @OptIn(UnstableApi::class)
 class KoanPlayer(
@@ -42,7 +49,16 @@ class KoanPlayer(
     private var mapped = emptyList<QueueItem>()
     private var mappedItems = emptyList<MediaItemData>()
 
+    /** The last requested volume, until the renderer reports its volume. While a volume key is held, each step starts from this value. */
+    private var asked: Int? = null
+
     init {
+        scope.launch {
+            engine.outputs.map { rendererVolume(it) }.distinctUntilChanged().collect {
+                asked = null
+                invalidateState()
+            }
+        }
         scope.launch {
             // A session publishes a new state for every invalidation, and
             // controllers extrapolate the position themselves: an anchor that
@@ -66,8 +82,11 @@ class KoanPlayer(
             now?.waiting == true -> STATE_BUFFERING
             else -> STATE_READY
         }
+        val volume = volume()
         return State.Builder()
-            .setAvailableCommands(COMMANDS)
+            .setAvailableCommands(if (volume == null) COMMANDS else COMMANDS_WITH_VOLUME)
+            .setDeviceInfo(if (volume == null) DeviceInfo.UNKNOWN else RENDERER)
+            .setDeviceVolume(volume ?: 0)
             .setPlaylist(items)
             .setCurrentMediaItemIndex(current.coerceAtLeast(0))
             .setPlaybackState(state)
@@ -130,6 +149,30 @@ class KoanPlayer(
 
     override fun handleStop() = call { pause() }
 
+    private fun volume() = rendererVolume(engine.outputs.value)?.let { asked ?: it }
+
+    override fun handleSetDeviceVolume(deviceVolume: Int, flags: Int) = setVolume(deviceVolume)
+
+    override fun handleIncreaseDeviceVolume(flags: Int) = setVolume((volume() ?: 0) + VOLUME_STEP)
+
+    override fun handleDecreaseDeviceVolume(flags: Int) = setVolume((volume() ?: 0) - VOLUME_STEP)
+
+    /** Muting a renderer does nothing: kōan has no control that shows the mute or turns it off. */
+    override fun handleSetDeviceMuted(muted: Boolean, flags: Int): ListenableFuture<*> = Futures.immediateVoidFuture()
+
+    private fun setVolume(to: Int): ListenableFuture<*> {
+        val volume = to.coerceIn(0, MAX_VOLUME)
+        asked = volume
+        return call {
+            try {
+                setOutputVolume(volume.toUByte())
+            } catch (e: KoanException) {
+                asked = null
+                throw e
+            }
+        }
+    }
+
     override fun handleSetShuffleModeEnabled(shuffleModeEnabled: Boolean) = call { setShuffle(shuffleModeEnabled) }
 
     override fun handleSetRepeatMode(repeatMode: Int) = call { setRepeat(koanRepeat(repeatMode)) }
@@ -172,8 +215,27 @@ class KoanPlayer(
                 COMMAND_RELEASE,
             )
             .build()
+
+        val COMMANDS_WITH_VOLUME: Player.Commands = COMMANDS.buildUpon()
+            .addAll(
+                COMMAND_GET_DEVICE_VOLUME,
+                COMMAND_SET_DEVICE_VOLUME_WITH_FLAGS,
+                COMMAND_ADJUST_DEVICE_VOLUME_WITH_FLAGS,
+            )
+            .build()
+
+        const val MAX_VOLUME = 100
+
+        /** One press of a volume key, in percent. */
+        const val VOLUME_STEP = 3
+
+        val RENDERER: DeviceInfo = DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMaxVolume(MAX_VOLUME).build()
     }
 }
+
+/** The volume, 0–100, of the renderer that the device in view plays to. Null if it plays elsewhere or if the renderer reports no volume. */
+internal fun rendererVolume(outputs: OutputsInfo?): Int? =
+    outputs?.takeIf { it.current is OutputChoice.Renderer }?.volume?.toInt()
 
 /** The engine's repeat as Media3 names it: the queue is Media3's "all". */
 internal fun mediaRepeat(mode: RepeatMode) = when (mode) {
