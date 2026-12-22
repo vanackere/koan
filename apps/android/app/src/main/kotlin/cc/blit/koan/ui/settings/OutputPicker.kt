@@ -195,6 +195,17 @@ class OutputPicker(private val engine: suspend () -> KoanEngineInterface, privat
         }
     }
 
+    /** The volume of one room of the Sonos group `output`, 0–100. */
+    fun setRoomVolume(output: String, room: String, volume: Int) {
+        scope.launch {
+            try {
+                engine().setRoomVolume(output, room, volume.coerceIn(0, 100).toUByte())
+            } catch (e: KoanException) {
+                _state.update { it.copy(roomRefused = e.describe()) }
+            }
+        }
+    }
+
     /** The volume of the renderer the device in view plays to, 0–100. */
     fun setVolume(volume: Int) {
         scope.launch {
@@ -478,7 +489,7 @@ internal fun rendererDetail(r: OutputInfo, output: OutputState): String {
 }
 
 /** A Sonos room, and whether it is in the active group (`here`). */
-data class RoomChoice(val id: String, val name: String, val here: Boolean, val detail: String, val busy: Boolean, val fixed: Boolean)
+data class RoomChoice(val id: String, val name: String, val here: Boolean, val detail: String, val busy: Boolean, val fixed: Boolean, val volume: Int? = null)
 
 /**
  * Every Sonos room, sorted by name, to add to the active group or remove from
@@ -503,6 +514,9 @@ internal fun roomChoices(outputs: OutputsInfo): List<RoomChoice> {
                 busy = !here && of.busy,
                 // The only room of a group cannot leave it.
                 fixed = here && of.rooms.size == 1,
+                // When the group has only one room, the group slider sets its
+                // volume.
+                volume = room.volume?.toInt()?.takeIf { here && of.rooms.size > 1 },
             )
         }
     }.sortedBy { it.name.lowercase() }
@@ -547,6 +561,11 @@ private fun Rooms(outputs: OutputsInfo, picker: OutputPicker) {
                 }
             },
         )
+        room.volume?.let { volume ->
+            VolumeSlider("${room.name} volume", volume) { to ->
+                (outputs.current as? OutputChoice.Renderer)?.let { picker.setRoomVolume(it.udn, room.id, to) }
+            }
+        }
     }
 }
 
@@ -638,15 +657,20 @@ internal fun platformIcon(platform: String?) = when (platform) {
 private fun RendererVolume(outputs: OutputsInfo, picker: OutputPicker) {
     val volume = outputs.volume ?: return
     if (outputs.current !is OutputChoice.Renderer) return
+    VolumeSlider("Volume", volume.toInt(), picker::setVolume)
+}
+
+@Composable
+private fun VolumeSlider(label: String, volume: Int, set: (Int) -> Unit) {
     var dragging by remember { mutableStateOf<Float?>(null) }
     KoanSlider(
         value = dragging ?: volume.toFloat(),
         onValueChange = { dragging = it },
         onValueChangeFinished = {
-            dragging?.let { picker.setVolume(it.roundToInt()) }
+            dragging?.let { set(it.roundToInt()) }
             dragging = null
         },
-        modifier = inset.fillMaxWidth().padding(vertical = KoanSpace.s).semantics { contentDescription = "Volume" },
+        modifier = inset.fillMaxWidth().padding(vertical = KoanSpace.s).semantics { contentDescription = label },
         range = 0f..100f,
         low = { KoanIcon(KoanIcons.volumeDown, contentDescription = null, color = KoanTheme.color(KoanTone.Muted)) },
         high = { KoanIcon(KoanIcons.volumeUp, contentDescription = null, color = KoanTheme.color(KoanTone.Muted)) },

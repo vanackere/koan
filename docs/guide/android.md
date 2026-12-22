@@ -114,12 +114,11 @@ renderers to play to. It searches for renderers when it opens and once a
 minute while it is on screen, so that Output appears in Now Playing for a
 renderer even when the phone is your only kōan device. Play on, in the bar above
 the tabs, lists the same outputs under your devices, so you can pick a speaker
-before anything plays. While the music goes to a renderer, the phone's volume
-keys set the renderer's volume, with the screen off too. On Android 11 and later, the output
-button of the system's media controls, on the lock screen too, lists the same
-renderers, with each Sonos room on its own: pick one, set the volume, or add
-and remove rooms. The volume is the whole group's, whichever room's slider you
-move. Android 17 asks, on
+before anything plays. While the music plays on a renderer, the phone's volume
+keys set the volume of the renderer, even with the screen off. On Android 11 and
+later, you can also use the output button of the system's media controls, for
+example on the lock screen. It lists the same renderers and each Sonos room. Pick
+one, set its volume, or add and remove rooms. Android 17 asks, on
 first launch, whether kōan may find devices on the local network; without it
 neither kind is found, and the permission can be granted later under the app's
 Nearby devices permission. A device added by address under Settings → Devices

@@ -24,6 +24,13 @@ class OutputRoutesTest {
         assertNull(routed(playing(OutputChoice.Default)))
     }
 
+    @Test fun aRoomHasItsOwnVolume() {
+        val loud = upstairs.copy(rooms = listOf(OutputRoom("S", "Study", 40u), OutputRoom("B", "Bath")))
+        val outputs = OutputsInfo(null, emptyList(), listOf(amp, loud), OutputChoice.Renderer("uuid:s"), 30u, emptyList(), false)
+        assertEquals(listOf(null, 40, null), routes(outputs).map { it.volume })
+        assertEquals("the group's", 30, routed(outputs)!!.volume)
+    }
+
     @Test fun onlySonosRoomsAreGrouped() {
         val group = routed(playing(OutputChoice.Renderer("uuid:s")))!!
         assertEquals(listOf("room:S", "room:B"), group.selected)
