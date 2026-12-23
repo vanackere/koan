@@ -67,6 +67,7 @@ A field marked `?` may be absent, and senders leave most of them out when they h
 | `setRendererVolume` | `volume` (0–100) | The volume of the UPnP renderer the device plays to |
 | `setRoomVolume` | `output` (a renderer's UDN), `room` (an ID from its `rooms` list), `volume` (0–100) | Set the volume of one room of Sonos group `output`. The other rooms keep their volume. Send it only to a device that reports `volume` in its `rooms` |
 | `groupRoom` | `output` (a renderer's UDN), `room` (an ID from a `rooms` list in the same household), `join` | Have a room join or leave Sonos group `output`. Requires a live route |
+| `useRoom` | `room` (an ID from a `rooms` list) | Select that Sonos room alone. If its group is the active output, remove the other rooms. Requires a live route |
 | `setPreset` | `device`, `profile?` | Play output `device` through DSP profile `profile`, or untouched with `null` |
 | `watchLevels` | `on` | Report audio levels while `on`: a controller has playing bars on screen |
 

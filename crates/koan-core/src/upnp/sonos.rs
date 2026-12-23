@@ -4,7 +4,7 @@
 //! accepts tracks. The crate reads and changes the groups, and their volumes.
 //! This ties them to the renderers discovery finds: it lists each group once,
 //! by room name, and opens sessions on its coordinator. koan changes groups
-//! only on request, through `regroup`.
+//! only on request, through `regroup` and `alone`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -347,6 +347,46 @@ pub fn regroup(renderer: &Renderer, room: &str, join: bool) -> Result<Regrouped,
         super::discovery::left_group(room);
     }
     Regrouped::since(&before, &now)
+}
+
+/// Keep only `room` (a player ID) in the group `renderer` leads. If the
+/// coordinator must leave, it goes last and delegates to `room` so playback
+/// can continue. Blocks like `regroup`.
+pub fn alone(renderer: &Renderer, room: &str) -> Result<Regrouped, String> {
+    let (_, household, before) = group_with(renderer)?;
+    if !before.has(room) {
+        return Err("That room has left the group.".into());
+    }
+    let now = household.keep_only(room, &before.coordinator);
+    crate::signal::engine_changed().bump();
+    let now = now.map_err(|e| e.to_string())?;
+    find_missing(&household);
+    for other in before.rooms.iter().filter(|r| r.player != room) {
+        super::discovery::left_group(&other.player);
+    }
+    Regrouped::since(&before, &now)
+}
+
+/// Return the cached renderer for `player` or fetch it from `location`.
+fn speaker(player: &str, location: &Url) -> Result<Renderer, String> {
+    match super::discovery::sonos_player(player) {
+        Some(renderer) => Ok(renderer),
+        None => super::discovery::fetch(location)?
+            .inspect(|r| super::discovery::found(r.clone()))
+            .ok_or_else(|| "That room is not a speaker.".to_string()),
+    }
+}
+
+/// Refresh the group membership and return `player`'s own renderer.
+pub fn room(player: &str) -> Result<Renderer, String> {
+    let location = rooms_with(player)
+        .into_iter()
+        .find(|r| r.player == player)
+        .map(|r| r.location)
+        .ok_or("Sonos cannot find that room.")?;
+    let speaker = speaker(player, &location)?;
+    resolve(speaker.clone())?;
+    Ok(speaker)
 }
 
 /// How long to look for the music on another speaker after a speaker stops. The

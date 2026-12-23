@@ -5579,6 +5579,18 @@ pub struct MenuEntry { /* private fields */ }
   `action`, its glyph in the accent while `lit`: a setting that is on
   for what the row names, as an output's EQ.
 
+- `pub fn check_box(self, ticked: bool, help: impl Into<SharedString>, run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self`
+
+  Add a checkbox at the end of the row. The row selects the item alone.
+  The checkbox runs `run` to add or remove it, as `help` describes.
+  `ticked` shows membership. In a menu without text actions, selected
+  rows without a checkbox use the same column for their tick.
+
+- `pub fn lit(self, lit: bool) -> Self`
+
+  Outline the row in the accent colour while `lit`, as for a matching
+  chain or a room playing in sync.
+
 - `pub fn stays_open(self) -> Self`
 
   Choosing it leaves the menu open: a choice among outputs or devices,
@@ -6512,6 +6524,17 @@ pub struct MenuRow { /* private fields */ }
   the row names without choosing it ("forget this device"), in the
   accent while `lit`. `help` is its tooltip and its name to a screen
   reader.
+
+- `pub fn check_box(self, id: impl Into<ElementId>, ticked: bool, help: impl Into<SharedString>, run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self`
+
+  Add a checkbox at the end of the row. The row selects the item alone.
+  The checkbox runs `run` to add or remove it. `id` identifies the
+  control, `ticked` shows membership and `help` names it for screen readers.
+
+- `pub fn lit(self, lit: bool) -> Self`
+
+  Outline the row in the accent colour while `lit`, as for a matching
+  chain or a room playing in sync.
 
 - `pub fn tick_key(self, key: impl Into<ElementId>) -> Self`
 
