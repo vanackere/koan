@@ -29,7 +29,7 @@ Also `apps/ios` (the tvOS app and the iOS wrapper), `apps/android` (its README h
 ## Invariants
 
 - **The audio render callback never allocates or locks.** Atomics and the `rtrb` consumer only.
-- **Bit-perfect:** no resampling; the device's rate follows the source, float32 throughout. With no DSP profile there is no DSP chain.
+- **Bit-perfect:** no resampling; the device's rate follows the source, float32 throughout. With no DSP profile there is no DSP chain, except to convert what a Sonos speaker cannot play.
 - **Threads:** front ends reach the player only by `PlayerCommand` over the bounded channel, and read `SharedPlayerState` back. The player thread sleeps until a command or a known event. The decode thread owns the decoder and feeds the ring buffer. Background work gets a named thread; parallel iteration uses rayon.
 - **Nothing polls.** Work is woken by a signal, and an idle app costs nothing.
 - **Queue operations use `QueueItemId`,** never indices. Entry status is derived, not stored; played is recorded when a track plays, never inferred from position. Shuffle is a play order beside the queue and never moves it.

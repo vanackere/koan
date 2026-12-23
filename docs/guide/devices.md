@@ -297,7 +297,8 @@ the amplifier's own volume.
 
 An amplifier given a correction or tuning of its own is sent a stream kōan
 has processed instead, ReplayGain included; see
-[Equalisation and convolution](dsp.md).
+[Equalisation and convolution](dsp.md). A Sonos speaker is also sent a stream
+for files it cannot play itself; see [Sonos](#sonos).
 
 - **Gapless** where the renderer accepts the next track in advance
   (`SetNextAVTransportURI`). Otherwise there is a short gap between tracks.
@@ -364,15 +365,19 @@ group. The music continues in the other rooms.
 
 - **Stereo files up to 48 kHz and 24 bits** play unchanged in FLAC, ALAC,
   AAC, MP3 and Ogg Vorbis. WAV, AIFF and all S1 playback stop at 16 bits.
-  kōan skips files beyond these limits and shows the reason in the queue.
+- **Files above 48 kHz**, such as 96 kHz albums, play at 48 or 44.1 kHz
+  without EQ. kōan converts them on the device you play from. It also
+  converts files that exceed the speaker's bit-depth limit. kōan skips
+  files with more than two channels and shows the reason in the queue.
 - **UPnP must be on** in the Sonos app's connection security settings, as it is
   by default.
 - **Tracks from your kōan server.** Speakers fetch the original files directly
   from the server without connecting to the device you play from. Make sure
   the speakers can reach the address in `server.url`.
-- **Local files and tracks with EQ.** Speakers fetch these from the device
-  you play from. To allow access from a separate network, such as a smart
-  home network, set
+- **Local files, tracks with EQ and converted tracks.** Speakers fetch
+  these from the device you play from. If they cannot reach it, kōan skips
+  tracks that need conversion without EQ. To allow access from another
+  network, such as a smart home network, set
   [`renderer_port`](../reference/configuration.md) and open those ports.
 - **Regrouping in the Sonos app while kōan plays** can stop the music. Pick the
   group again under Output.

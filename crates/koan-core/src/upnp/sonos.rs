@@ -67,6 +67,21 @@ impl Sonos {
             ),
         })
     }
+
+    /// Whether a supported file needs rate or depth conversion. koan skips
+    /// files with more than two channels because it cannot downmix.
+    pub fn needs_converting(
+        &self,
+        extension: &str,
+        rate: u32,
+        channels: u16,
+        bits: Option<u16>,
+    ) -> bool {
+        let excess = self
+            .limits(extension)
+            .and_then(|l| l.exceeded_by(rate, channels, bits));
+        matches!(excess, Some(Excess::Rate(_) | Excess::Bits(_)))
+    }
 }
 
 /// The Sonos MIME type for `extension`. koan uses a fixed mapping because

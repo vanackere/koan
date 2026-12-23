@@ -5,6 +5,10 @@
 //! position it reports, the same whatever the renderer is sent. What it is
 //! sent is the session's `Play`, which carries one of two feeds.
 //!
+//! Sonos also needs a stream without a profile when a file exceeds its rate
+//! or depth limit. koan converts those files locally, resampling above
+//! 48 kHz to 48 or 44.1 kHz, and sends compatible files unchanged.
+//!
 //! With no DSP profile for the renderer it is handed the original file, which
 //! it decodes, and nothing is decoded here. The playhead is the renderer's,
 //! extrapolated from where it was last heard to be. A track ends when the
@@ -99,6 +103,9 @@ pub(super) struct RendererLink {
     /// Deadline for ignoring stops during regrouping. See
     /// `PlayerCommand::Regrouping`.
     regrouping: Option<Instant>,
+    /// The speaker stopped without fetching a converted track. Skip further
+    /// conversions on this connection.
+    cut_off: bool,
 }
 
 /// Time to wait for `Regrouped`, which the worker sends even on failure
@@ -202,8 +209,10 @@ pub(super) struct Processed {
     pipe: Arc<stream::Pipe>,
     decode: buffer::DecodeHandle,
     encoder: stream::Encoder,
-    /// What the profile does, for the badge.
+    /// Profile status for the badge. `None` for conversion without a profile.
     pub(super) dsp: Option<crate::audio::dsp::DspStatus>,
+    /// The renderer needs conversion even without a profile.
+    converting: bool,
     /// The decoder has written its last sample: when the renderer stops at
     /// the end of what it was sent, the session is over.
     finished: bool,
@@ -607,6 +616,7 @@ impl Player {
                 reloading: false,
                 reloads: 0,
                 regrouping: None,
+                cut_off: false,
             });
             self.read_room_volumes();
         }
@@ -698,15 +708,17 @@ impl Player {
             .expect("caller checked")
             .device_name()
             .to_string();
-        if let Some(setup) = self.dsp_for(&device) {
-            let link = self.renderer.as_ref().expect("caller checked");
-            let encoding = [stream::Encoding::Flac, stream::Encoding::Wav]
-                .into_iter()
-                .find_map(|e| link.session.mime_for(e.extension()).map(|m| (e, m)));
+        let profile = self.dsp_for(&device);
+        let link = self.renderer.as_ref().expect("caller checked");
+        let encoding = [stream::Encoding::Flac, stream::Encoding::Wav]
+            .into_iter()
+            .find_map(|e| link.session.mime_for(e.extension()).map(|m| (e, m)));
+        if profile.is_some() {
             match encoding {
                 Some(encoding) => {
-                    return self
-                        .open_stream_on_renderer(id, path, info, seek_ms, start, setup, encoding);
+                    return self.open_stream_on_renderer(
+                        id, path, info, seek_ms, start, profile, encoding,
+                    );
                 }
                 None => log::warn!(
                     "upnp: {} takes neither FLAC nor WAV; playing the original file, unprocessed",
@@ -734,7 +746,27 @@ impl Player {
             link.session
                 .refuses(&extension, info.sample_rate, info.channels, info.bit_depth)
         {
-            return Err(self.renderer_refuses(id, reason));
+            let converts = link.session.renderer().sonos.as_ref().is_some_and(|s| {
+                s.needs_converting(&extension, info.sample_rate, info.channels, info.bit_depth)
+            });
+            return match encoding {
+                Some(encoding) if converts && !link.cut_off => self.open_stream_on_renderer(
+                    id,
+                    path,
+                    Some(info),
+                    seek_ms,
+                    start,
+                    None,
+                    encoding,
+                ),
+                _ if converts => {
+                    let reason = format!(
+                        "{reason}. This device can convert the track, but the speaker cannot fetch it from here"
+                    );
+                    Err(self.renderer_refuses(id, reason))
+                }
+                _ => Err(self.renderer_refuses(id, reason)),
+            };
         }
         let track = self.shared_state.get_item(id).and_then(|i| i.db_id);
         let Some((token, url, art)) = link.session.serve_track(track, &path, mime, &extension)
@@ -841,11 +873,13 @@ impl Player {
         PlayerError::Unplayable(reason)
     }
 
-    /// Open a session decoded and processed here, and hand the renderer the
-    /// stream of it. `try_open_session` does the same for this device's
-    /// output; what differs is that the encoder drains the ring, and that the
-    /// renderer's clock is the playhead. No visualiser: what is decoded here
-    /// is heard seconds later, and the analyser reads it as it is decoded.
+    /// Decode and process the session locally, as `try_open_session` does.
+    /// The encoder drains the ring and the renderer's clock drives the
+    /// playhead. Without a `profile`, stream tracks that need conversion
+    /// and send the next compatible file unchanged.
+    ///
+    /// The visualiser stays off because the analyser reads samples as they
+    /// decode, seconds before the renderer plays them.
     #[allow(clippy::too_many_arguments)]
     fn open_stream_on_renderer(
         &mut self,
@@ -854,20 +888,33 @@ impl Player {
         info: Option<buffer::StreamInfo>,
         seek_ms: u64,
         start: Run,
-        setup: Arc<crate::audio::dsp::Setup>,
+        profile: Option<Arc<crate::audio::dsp::Setup>>,
         (encoding, mime): (stream::Encoding, &'static str),
     ) -> Result<(), PlayerError> {
         let info = match info {
             Some(info) => info,
             None => buffer::probe_file(&path)?,
         };
+        let link = self.renderer.as_ref().expect("caller checked");
+        let limits = link.session.limits(encoding.extension());
+        let converting = profile.is_none();
+        let setup = match (profile, limits) {
+            (Some(setup), None) => setup,
+            (Some(setup), Some(limits)) => Arc::new(setup.within(limits.rate)),
+            (None, limits) => Arc::new(crate::audio::dsp::Setup::converting(
+                limits.map_or(info.sample_rate, |l| l.rate),
+            )),
+        };
+        let converter = link.session.renderer().sonos.clone().filter(|_| converting);
+        // Resampling adds precision. Without a profile, use the greatest
+        // depth the renderer accepts.
+        let bits = stream::Format::bits_for(info.bit_depth.filter(|_| !converting));
         let format = stream::Format {
             encoding,
             rate: setup.output_rate(info.sample_rate),
             channels: info.channels,
-            bits: stream::Format::bits_for(info.bit_depth),
+            bits: limits.map_or(bits, |l| bits.min(l.bits as u8)),
         };
-        let link = self.renderer.as_ref().expect("caller checked");
         if let Some(reason) = link.session.refuses(
             encoding.extension(),
             format.rate,
@@ -886,7 +933,14 @@ impl Player {
         let next_track = self.decode_cursor(id, lookahead.clone());
         let cfg = crate::config::Config::cached();
         let processing = buffer::Processing {
-            rg_mode: cfg.playback.replaygain,
+            // kōan also sends original files in this session, without
+            // ReplayGain. Turn it off for the converted tracks so that all
+            // tracks play alike.
+            rg_mode: if converting {
+                crate::config::ReplayGainMode::Off
+            } else {
+                cfg.playback.replaygain
+            },
             pre_amp_db: cfg.playback.pre_amp_db,
             dsp: Some(setup.clone()),
             depth_limit: Default::default(),
@@ -900,6 +954,18 @@ impl Player {
             seek_ms,
             move || {
                 let (next_id, next_path) = next_track()?;
+                if let Some(sonos) = &converter {
+                    let next = buffer::probe_file(&next_path).ok()?;
+                    let extension = container_of(&next_path);
+                    if !sonos.needs_converting(
+                        &extension,
+                        next.sample_rate,
+                        next.channels,
+                        next.bit_depth,
+                    ) {
+                        return None;
+                    }
+                }
                 Some(buffer::SourceEntry::from_file(next_id, next_path))
             },
             self.timeline.clone(),
@@ -935,7 +1001,8 @@ impl Player {
             pipe: pipe.clone(),
             decode,
             encoder,
-            dsp: Some(setup.status(info.sample_rate)),
+            dsp: (!converting).then(|| setup.status(info.sample_rate)),
+            converting,
             finished: false,
         };
 
@@ -1281,7 +1348,12 @@ impl Player {
             return;
         };
         session.run = Run::Playing;
-        if !play.loaded {
+        // Sonos cannot resume a stream without Content-Length or byte
+        // ranges. `Play` returns 701, or the player reads the stream from
+        // the start and stops.
+        let dropped =
+            play.stream.is_some() && play.played && link.session.renderer().sonos.is_some();
+        if !play.loaded || dropped {
             if let Err(e) = self.restart_current(track_at) {
                 log::error!("upnp: resume failed: {e}");
             }
@@ -1689,7 +1761,28 @@ impl Player {
                 if let Some(at) = self.ran_dry(&snap) {
                     log::info!("upnp: renderer ran out of music at {at}ms; carrying on");
                     self.reload_on_renderer(at);
-                } else if finished {
+                    return;
+                }
+                let unfetched = self
+                    .renderer
+                    .as_ref()
+                    .zip(self.renderer_play())
+                    .is_some_and(|(link, play)| {
+                        play.stream.as_ref().is_some_and(|s| s.converting)
+                            && !link.session.fetched(&play.current.token)
+                    });
+                if unfetched {
+                    // Skip local conversions so server tracks can still play.
+                    log::warn!("upnp: the renderer stopped without fetching the stream");
+                    if let Some(link) = self.renderer.as_mut() {
+                        link.cut_off = true;
+                    }
+                    if let Err(e) = self.restart_current(at) {
+                        log::error!("upnp: could not move on: {e}");
+                    }
+                    return;
+                }
+                if finished {
                     log::info!("upnp: track finished on the renderer");
                     // It holds nothing to stop; the next session tells it what
                     // to play.
@@ -2192,24 +2285,138 @@ mod tests {
         assert_eq!(r.player.shared_state.cursor(), Some(second));
     }
 
-    /// This profile keeps the file's 96 kHz rate, so koan skips the stream.
+    /// Append a WAV lasting `seconds` at sample rate `rate`.
+    fn queue_wav(r: &mut Rig, name: &str, rate: u32, channels: u16, seconds: f32) -> QueueItemId {
+        let path = r._dir.path().join(name);
+        crate::test_utils::generate_wav(&path, rate, channels, seconds, 16);
+        let item = item(path, name);
+        let id = item.id;
+        r.player
+            .process_command(PlayerCommand::AddToPlaylist(vec![item]));
+        r.ids.push(id);
+        id
+    }
+
+    /// The Sonos limit overrides a profile that would preserve 96 kHz.
     #[test]
     fn a_processed_stream_keeps_to_what_a_sonos_player_takes() {
-        let mut r = rig(WAV, true, &["a.wav"]);
-        let hires = r._dir.path().join("hires.wav");
-        crate::test_utils::generate_wav(&hires, 96_000, 2, 1.0, 16);
-        let hires = item(hires, "hires");
-        let id = hires.id;
-        r.player
-            .process_command(PlayerCommand::AddToPlaylist(vec![hires]));
+        let mut r = rig(WAV, true, &[]);
+        let id = queue_wav(&mut r, "hires.wav", 96_000, 2, 1.0);
         connect_sonos(&mut r, "RINCON_PROCESSED");
         with_renderer_profile(&mut r);
         r.player.process_command(PlayerCommand::Play(id));
-        assert_eq!(r.count("SetAVTransportURI"), 0, "never handed over");
-        assert!(matches!(
-            r.player.shared_state.get_item(id).unwrap().state,
-            ItemState::Failed(_)
-        ));
+        let (rate, _) = stream::decode(&whole_stream(&mut r), "flac");
+        assert_eq!(rate, 48_000);
+        r.state();
+        assert!(r.player.shared_state.dsp().is_some(), "the badge says so");
+    }
+
+    /// koan resamples both high-resolution tracks into one stream, then
+    /// sends the next compatible track as its original file.
+    #[test]
+    fn a_sonos_player_is_sent_hires_tracks_resampled() {
+        let mut r = rig(WAV, true, &[]);
+        let first = queue_wav(&mut r, "one.wav", 96_000, 2, 3.0);
+        let second = queue_wav(&mut r, "two.wav", 96_000, 2, 3.0);
+        let plain = queue_wav(&mut r, "plain.wav", 44_100, 2, 1.0);
+        let server = connect_sonos(&mut r, "RINCON_HIRES");
+        r.player.process_command(PlayerCommand::Play(first));
+        assert!(r.player.streaming_to_renderer());
+        r.state();
+        assert!(r.player.shared_state.dsp().is_none(), "no profile to name");
+
+        let (rate, heard) = stream::decode(&whole_stream(&mut r), "flac");
+        assert_eq!(rate, 48_000);
+        assert_eq!(heard.len(), 2 * 3 * 2 * 48_000, "both tracks and no more");
+        assert!(server.offered.lock().is_empty(), "made here");
+
+        r.past_grace();
+        r.fake.set_position(4_000);
+        r.link().session.look();
+        r.pump_until(|p| p.shared_state.cursor() == Some(second));
+        r.fake.press_stop(0);
+        r.pump_until(|p| !p.streaming_to_renderer() && p.renderer_loaded());
+        assert_eq!(r.player.shared_state.cursor(), Some(plain));
+        assert_eq!(server.offered.lock().len(), 1, "its file, from the server");
+    }
+
+    /// Sonos drops the stream on pause. Resume opens a new stream at the
+    /// paused position.
+    #[test]
+    fn a_paused_stream_a_sonos_player_dropped_is_opened_again() {
+        let mut r = rig(WAV, true, &[]);
+        let id = queue_wav(&mut r, "long.wav", 96_000, 2, 20.0);
+        connect_sonos(&mut r, "RINCON_RESUME");
+        r.fake
+            .drops_streams
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        r.player.process_command(PlayerCommand::Play(id));
+        r.at(5_000);
+        let first = r.fake.state.lock().uri.clone();
+        r.player.process_command(PlayerCommand::Pause);
+        r.settle();
+        r.player.process_command(PlayerCommand::Resume);
+        r.settle();
+        assert_ne!(r.fake.state.lock().uri, first);
+        assert_eq!(r.state(), PlaybackState::Playing);
+        let at = r.player.shared_state.position_ms();
+        assert!((4_000..7_000).contains(&at), "at {at}ms");
+    }
+
+    /// If the speaker cannot reach this device, koan explains the first
+    /// failed conversion, skips later ones immediately and plays server tracks.
+    #[test]
+    fn a_hires_track_is_passed_over_when_the_speaker_cannot_connect_here() {
+        let mut r = rig(WAV, true, &[]);
+        let hires = queue_wav(&mut r, "hires.wav", 96_000, 2, 5.0);
+        let plain = queue_wav(&mut r, "plain.wav", 44_100, 2, 5.0);
+        let other = queue_wav(&mut r, "other.wav", 96_000, 2, 5.0);
+        r.fake
+            .cut_off
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        let server = connect_sonos(&mut r, "RINCON_CUTOFF");
+        r.player.process_command(PlayerCommand::Play(hires));
+        r.past_grace();
+        r.fake.press_stop(0);
+        r.link().session.look();
+        r.pump_until(|p| p.shared_state.cursor() == Some(plain) && p.renderer_loaded());
+        assert_eq!(server.offered.lock().len(), 1);
+        let refused = |r: &Rig, id| match r.player.shared_state.get_item(id).unwrap().state {
+            ItemState::Failed(reason) => reason,
+            other => panic!("expected it refused, got {other:?}"),
+        };
+        let reason = refused(&r, hires);
+        assert!(
+            reason.contains("96 kHz") && reason.contains("cannot fetch"),
+            "{reason}"
+        );
+
+        let loads = r.count("SetAVTransportURI");
+        r.player.process_command(PlayerCommand::Play(other));
+        assert_eq!(r.count("SetAVTransportURI"), loads, "not tried again");
+        refused(&r, other);
+    }
+
+    /// kōan can finish encoding a short track before the speaker stops. If the
+    /// speaker never fetched the stream, the track must not count as played.
+    #[test]
+    fn a_short_conversion_nobody_fetched_is_not_a_track_played() {
+        let mut r = rig(WAV, true, &[]);
+        let hires = queue_wav(&mut r, "hires.wav", 96_000, 2, 1.0);
+        r.fake
+            .cut_off
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        connect_sonos(&mut r, "RINCON_SHORT");
+        r.player.process_command(PlayerCommand::Play(hires));
+        r.past_grace();
+        r.fake.press_stop(0);
+        r.link().session.look();
+        r.pump_until(|p| {
+            matches!(
+                p.shared_state.get_item(hires).unwrap().state,
+                ItemState::Failed(_)
+            )
+        });
     }
 
     /// The rooms keep their balance through a fade to silence and back, until
@@ -2378,12 +2585,7 @@ mod tests {
     #[test]
     fn a_sonos_group_skips_what_it_cannot_play() {
         let mut r = rig(WAV, true, &["a.wav", "b.wav"]);
-        let hires = r._dir.path().join("hires.wav");
-        crate::test_utils::generate_wav(&hires, 96_000, 2, 1.0, 16);
-        let hires = item(hires, "hires");
-        let hires_id = hires.id;
-        r.player
-            .process_command(PlayerCommand::AddToPlaylist(vec![hires]));
+        let surround = queue_wav(&mut r, "surround.wav", 44_100, 6, 1.0);
         r.player.process_command(PlayerCommand::UseRenderer(None));
         let connection = upnp::open(
             r.fake.sonos("RINCON_PLAYER", true),
@@ -2403,10 +2605,10 @@ mod tests {
         assert!(!actions.iter().any(|a| a == "SetVolume"), "{actions:?}");
 
         let loads = r.count("SetAVTransportURI");
-        r.player.process_command(PlayerCommand::Play(hires_id));
+        r.player.process_command(PlayerCommand::Play(surround));
         assert_eq!(r.count("SetAVTransportURI"), loads, "never handed over");
-        match r.player.shared_state.get_item(hires_id).unwrap().state {
-            ItemState::Failed(reason) => assert!(reason.contains("96 kHz"), "{reason}"),
+        match r.player.shared_state.get_item(surround).unwrap().state {
+            ItemState::Failed(reason) => assert!(reason.contains("6 channels"), "{reason}"),
             other => panic!("expected it refused, got {other:?}"),
         }
     }

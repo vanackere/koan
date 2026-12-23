@@ -381,6 +381,11 @@ impl Session {
             .refuses(extension, rate, channels, bits)
     }
 
+    /// The renderer's known format limits for `extension`.
+    pub fn limits(&self, extension: &str) -> Option<sonos::Limits> {
+        self.shared.renderer.sonos.as_ref()?.limits(extension)
+    }
+
     #[cfg(test)]
     pub(crate) fn set_source(&mut self, source: Arc<dyn media::Source>) {
         self.addresses = ask_through(source, &self.shared, self.listener.port());
@@ -547,6 +552,11 @@ impl Session {
                 self.shared.base.lock().trim_start_matches("http://")
             )
         })
+    }
+
+    /// Whether the renderer requested the track for `token` from this device.
+    pub fn fetched(&self, token: &str) -> bool {
+        self.listener.fetched_token(token)
     }
 
     /// It turned a connection away, said goodbye on the network, or could not

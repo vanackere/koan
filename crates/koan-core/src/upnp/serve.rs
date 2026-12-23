@@ -8,7 +8,7 @@
 //! Hand-rolled over `TcpListener`: three routes, each a single request per
 //! connection, from clients that are all simple HTTP/1.1 implementations.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
@@ -174,6 +174,8 @@ struct Shared {
     next_open: std::sync::atomic::AtomicU64,
     /// Whether the renderer has requested a track.
     fetched: AtomicBool,
+    /// The offered tokens that the renderer has requested.
+    asked_for: Mutex<HashSet<String>>,
 }
 
 impl Shared {
@@ -188,6 +190,7 @@ impl Shared {
             kept
         });
         self.sent.lock().retain(|token, _| !dropped.contains(token));
+        self.asked_for.lock().retain(|t| !dropped.contains(t));
         dropped
     }
 
@@ -293,6 +296,7 @@ impl Listener {
             open: Mutex::new(Vec::new()),
             next_open: Default::default(),
             fetched: AtomicBool::new(false),
+            asked_for: Default::default(),
         });
         #[cfg(test)]
         let socket = listener.try_clone()?;
@@ -395,6 +399,11 @@ impl Listener {
         self.shared.fetched.load(Ordering::Acquire)
     }
 
+    /// Whether the renderer has requested the track for `token`.
+    pub fn fetched_token(&self, token: &str) -> bool {
+        self.shared.asked_for.lock().contains(token)
+    }
+
     /// Mint a token for `served`. The token alone names the file; the
     /// extension on the path is there for renderers that look at one.
     pub fn add(&self, served: Served) -> String {
@@ -405,6 +414,7 @@ impl Listener {
 
     pub fn remove(&self, token: &str) {
         if self.shared.tracks.lock().remove(token).is_some() {
+            self.shared.asked_for.lock().remove(token);
             self.shared.end(&[token.to_owned()]);
         }
     }
@@ -575,6 +585,9 @@ fn handle(shared: &Shared, mut stream: TcpStream) -> std::io::Result<()> {
             // between is either missing here or ends this connection.
             let _serving = shared.serving(&stream, token);
             let served = shared.tracks.lock().get(token).cloned();
+            if served.is_some() {
+                shared.asked_for.lock().insert(token.to_owned());
+            }
             match served {
                 Some(Served::File { path, mime }) => {
                     serve_file(shared, token, &mut stream, &req, &path, &mime)

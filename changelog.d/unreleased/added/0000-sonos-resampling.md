@@ -1,0 +1,1 @@
+- **Sonos speakers play high-resolution albums.** kōan now resamples tracks above 48 kHz on the device you play from. If the speakers cannot fetch music from that device, kōan skips those tracks.
