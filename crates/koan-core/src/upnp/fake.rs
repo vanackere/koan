@@ -61,6 +61,9 @@ pub struct FakeRenderer {
     pub cut_off: std::sync::atomic::AtomicBool,
     /// Acknowledge `Play` but stay stopped to simulate a failed fetch.
     pub silent: std::sync::atomic::AtomicBool,
+    /// Refuse `Play` after a pause to simulate Sonos dropping a stream
+    /// without `Content-Length`.
+    pub drops_streams: std::sync::atomic::AtomicBool,
     /// Switched off: the port is closed, so nothing connects.
     off: std::sync::atomic::AtomicBool,
     subscribed: std::sync::atomic::AtomicUsize,
@@ -92,6 +95,7 @@ impl FakeRenderer {
             reads: Default::default(),
             cut_off: Default::default(),
             silent: Default::default(),
+            drops_streams: Default::default(),
             off: Default::default(),
             subscribed: Default::default(),
             stale_uri: Default::default(),
@@ -439,19 +443,26 @@ impl FakeRenderer {
                     })
                     .unwrap_or_default();
                 use std::sync::atomic::Ordering::Relaxed;
+                let dropped = action == "Play"
+                    && self.drops_streams.load(Relaxed)
+                    && self.state.lock().transport == "PAUSED_PLAYBACK";
                 let refused = match action.as_str() {
                     "SetNextAVTransportURI" => self.refuses_next.load(Relaxed),
                     "SetAVTransportURI" => self
                         .refuses_uri
                         .try_update(Relaxed, Relaxed, |n| n.checked_sub(1))
                         .is_ok(),
-                    _ => false,
+                    _ => dropped,
                 };
                 if refused {
-                    self.state
-                        .lock()
-                        .actions
-                        .push((action.clone(), args.clone()));
+                    {
+                        let mut s = self.state.lock();
+                        s.actions.push((action.clone(), args.clone()));
+                        if dropped {
+                            s.transport = "STOPPED";
+                            s.position_ms = 0;
+                        }
+                    }
                     let fault = "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\"><errorCode>501</errorCode><errorDescription>Action Failed</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>";
                     let _ = write!(
                         stream,

@@ -658,6 +658,7 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
         ));
     }
     let mut playing = None;
+    let mut limited = false;
     let mut group = None;
     for renderer in &outputs.renderers {
         let id = OutputChoice::Renderer {
@@ -704,6 +705,8 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
         });
         if chosen {
             playing = Some(renderer.name.clone());
+            // A Sonos player has limits of its own.
+            limited = !renderer.rooms.is_empty();
             group = Some(renderer).filter(|r| !r.rooms.is_empty());
         }
     }
@@ -746,6 +749,9 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
         menu = menu.note(match &view.processed {
             Some(profile) => format!(
                 "{name} is sent a stream processed through \u{201C}{profile}\u{201D}. Fades don't apply."
+            ),
+            None if limited => format!(
+                "{name} plays the original files, or converts those above 48 kHz here first. ReplayGain and fades don't apply."
             ),
             None => format!("{name} plays the original files. ReplayGain and fades don't apply."),
         });

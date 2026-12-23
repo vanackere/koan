@@ -28,6 +28,10 @@ filter's rate and the stream never ends between tracks. Seeking opens a new
 stream at the new position. A renderer that cannot take FLAC is sent WAV;
 one that takes neither is handed the original file.
 
+A Sonos speaker cannot play files above 48 kHz or 24 bits, so kōan converts
+those even without a correction or tuning. With one, the stream stays within the
+same limits and skips impulse responses above 48 kHz.
+
 New to headphone EQ? [Headphone EQ, explained](headphone-eq.md) covers
 measurements, targets and corrections, and which way to go for your
 headphones.

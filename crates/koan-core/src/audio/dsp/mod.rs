@@ -674,6 +674,8 @@ pub struct Setup {
     /// By rate. More than one at a rate where they are for different channel
     /// counts.
     impulses: BTreeMap<u32, Vec<Impulse>>,
+    /// The output's highest supported sample rate, if known.
+    max_rate: Option<u32>,
 }
 
 impl Setup {
@@ -704,7 +706,34 @@ impl Setup {
             preamp_db: profile.sanitized().preamp_db,
             filters,
             impulses,
+            max_rate: None,
         }))
+    }
+
+    /// Resample only sources above `rate`, without filters or convolution.
+    pub fn converting(rate: u32) -> Self {
+        Self {
+            name: String::new(),
+            preamp_db: None,
+            filters: Vec::new(),
+            impulses: BTreeMap::new(),
+            max_rate: Some(rate),
+        }
+    }
+
+    /// Cap the profile at `rate` and omit impulse responses above it.
+    /// The output cannot run at those rates.
+    pub fn within(&self, rate: u32) -> Self {
+        let mut setup = self.clone();
+        setup.impulses.retain(|at, _| *at <= rate);
+        if setup.impulses.len() < self.impulses.len() && setup.impulses.is_empty() {
+            log::warn!(
+                "dsp: '{}' has no response at {rate}Hz or below; convolution skipped",
+                self.name
+            );
+        }
+        setup.max_rate = Some(rate);
+        setup
     }
 
     /// Whether this does to the audio what `other` does, whatever either is
@@ -713,6 +742,7 @@ impl Setup {
         self.preamp_db == other.preamp_db
             && self.filters == other.filters
             && self.impulses == other.impulses
+            && self.max_rate == other.max_rate
     }
 
     /// The flat gain among the filters on `channel`: a gain the profile's
@@ -835,16 +865,27 @@ impl Setup {
                 m.entry(i.rate).or_insert_with(Vec::new).push(i);
                 m
             }),
+            max_rate: None,
         }
     }
 
-    /// The rate a source at `source` plays at: its own, unless convolution
-    /// needs another. A response exported at the source's rate is used as it
-    /// is; otherwise the nearest one, and the audio is resampled to it.
-    /// Resampling the response instead would low-pass hi-res material at the
-    /// response's Nyquist.
+    /// Keep `source` unless it exceeds `max_rate` or convolution needs
+    /// another rate. Convolution uses the matching response or resamples
+    /// the audio to the nearest response's rate. Resampling the response
+    /// would low-pass hi-res audio at the response's Nyquist frequency.
     pub fn output_rate(&self, source: u32) -> u32 {
-        if self.impulses.is_empty() || self.impulses.contains_key(&source) {
+        if self.impulses.is_empty() {
+            return match self.max_rate {
+                // Prefer an integer ratio, such as 88.2 kHz to 44.1 kHz.
+                Some(max) if source > max => [44_100, 48_000]
+                    .into_iter()
+                    .filter(|rate| *rate <= max && source.is_multiple_of(*rate))
+                    .max()
+                    .unwrap_or(max),
+                _ => source,
+            };
+        }
+        if self.impulses.contains_key(&source) {
             return source;
         }
         *self
@@ -1709,6 +1750,32 @@ mod tests {
             .map(|(a, b)| (a - b).abs())
             .fold(0.0f32, f32::max);
         assert!(err < 0.02, "max error {err}");
+    }
+
+    /// Above the output limit, prefer a rate that divides the source rate
+    /// unless convolution dictates the rate.
+    #[test]
+    fn a_source_past_the_outputs_highest_rate_is_resampled() {
+        let rates = |setup: &Setup| {
+            [44_100, 48_000, 88_200, 96_000, 176_400, 192_000].map(|rate| setup.output_rate(rate))
+        };
+        let converting = Setup::converting(48_000);
+        assert_eq!(
+            rates(&converting),
+            [44_100, 48_000, 44_100, 48_000, 44_100, 48_000]
+        );
+        let filters = Setup::new(vec![], vec![]).within(48_000);
+        assert_eq!(rates(&filters), rates(&converting));
+        let impulses = vec![delayed_impulse(44_100, 0), delayed_impulse(96_000, 0)];
+        let convolving = Setup::new(vec![], impulses).within(48_000);
+        assert_eq!(rates(&convolving), [44_100; 6], "the response it can play");
+
+        let mut chain = Chain::new(&converting, 96_000, 2);
+        let input = sine(96_000, 1000.0, 9_600, 2, 0.5);
+        let (out, _) = run_all(&mut chain, &input, 4096);
+        assert_eq!(out.len(), 4_800 * 2);
+        let ratio = rms(&out[960..8_640]) / rms(&input[1_920..17_280]);
+        assert!((ratio - 1.0).abs() < 0.02, "the level is kept: {ratio}");
     }
 
     #[test]
