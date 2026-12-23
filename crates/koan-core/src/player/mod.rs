@@ -3497,6 +3497,9 @@ impl Player {
             }
             PlayerCommand::Regrouping(udn) => self.renderer_regrouping(&udn),
             PlayerCommand::Regrouped { udn, now } => self.renderer_regrouped(&udn, now),
+            PlayerCommand::Followed { lookup, why, now } => {
+                self.renderer_followed(lookup, why, now)
+            }
             PlayerCommand::ReleaseRenderer(reply) => {
                 self.release_renderer();
                 let _ = reply.send(());

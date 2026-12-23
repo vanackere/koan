@@ -60,6 +60,8 @@ const RETRY_FIRST: Duration = Duration::from_millis(250);
 const RETRY_MOST: Duration = Duration::from_secs(2);
 /// Before a subscription that could not be renewed is asked for again.
 const RESUBSCRIBE: Duration = Duration::from_secs(60);
+/// Group refresh interval during playback in polling mode.
+const POLL_GROUPS: Duration = Duration::from_secs(10);
 const UNKNOWN_VOLUME: u16 = u16::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +106,8 @@ pub struct Snapshot {
 pub enum Event {
     Snapshot(Snapshot),
     Volume(u8),
+    /// A topology event or polling deadline calls for a group refresh.
+    Groups,
     /// A track URL lookup finished, with or without an offer.
     Addressed,
     /// The renderer stopped answering, or said goodbye on the network. A
@@ -144,6 +148,9 @@ struct Shared {
     mute: AtomicBool,
     /// It has no subscription to its transport.
     unsubscribed: AtomicBool,
+    /// Whether to poll for the groups, because the renderer sends no topology
+    /// events. It may still send other events.
+    polling_groups: AtomicBool,
     playing: AtomicBool,
     /// Its volume as last read or heard, `UNKNOWN_VOLUME` until then.
     volume: Arc<AtomicU16>,
@@ -233,8 +240,12 @@ impl Session {
                     if !known && !trust.subscribing.load(Ordering::Acquire) {
                         return;
                     }
-                    seen.store(true, Ordering::Release);
                     let change = parse_notify(&body);
+                    // A topology event does not prove that transport events
+                    // arrive.
+                    if !change.groups {
+                        seen.store(true, Ordering::Release);
+                    }
                     // While kōan sets the rooms one by one, the group volume is
                     // not final. See `Shared::is_settling`.
                     let settling = sonos_player
@@ -246,6 +257,9 @@ impl Session {
                     }
                     if change.transport {
                         let _ = look.try_send(());
+                    }
+                    if change.groups && known {
+                        on_event(Event::Groups);
                     }
                 }),
             )
@@ -287,6 +301,7 @@ impl Session {
             renew: renew_tx,
             mute: AtomicBool::new(false),
             unsubscribed: AtomicBool::new(false),
+            polling_groups: AtomicBool::new(false),
             playing: AtomicBool::new(false),
             volume: volume.clone(),
             subscriptions: Mutex::new(Vec::new()),
@@ -308,6 +323,7 @@ impl Session {
 
         let services: Vec<Service> = std::iter::once(shared.renderer.av_transport.clone())
             .chain(shared.volume_service().cloned())
+            .chain(shared.renderer.sonos.as_ref().map(|s| s.topology.clone()))
             .collect();
         shared.trust.subscribing.store(true, Ordering::Release);
         for (i, service) in services.into_iter().enumerate() {
@@ -318,6 +334,7 @@ impl Session {
                     if i == 0 {
                         shared.unsubscribed.store(true, Ordering::Release);
                     }
+                    shared.lost_topology(&service);
                 }
             }
         }
@@ -871,6 +888,21 @@ impl Shared {
             .is_ok()
     }
 
+    /// Whether `service` is the one that says how the rooms are grouped.
+    fn is_topology(&self, service: &Service) -> bool {
+        let sonos = self.renderer.sonos.as_ref();
+        sonos.is_some_and(|s| s.topology == *service)
+    }
+
+    /// Start polling for the groups if `service`, which has stopped sending
+    /// events, is the topology service.
+    fn lost_topology(&self, service: &Service) {
+        if self.is_topology(service) {
+            self.polling_groups.store(true, Ordering::Release);
+            let _ = self.look.try_send(());
+        }
+    }
+
     /// Say once that the renderer is gone.
     fn lost(&self) {
         let before = self.reach.swap(Reach::Lost as u8, Ordering::AcqRel);
@@ -1182,12 +1214,18 @@ fn spawn_watcher(
         .name("koan-upnp-watch".into())
         .spawn(move || {
             let started = Instant::now();
+            let mut asked_groups = started;
             loop {
                 let polling = shared.polling();
                 let wait = if polling {
                     shared.playing.load(Ordering::Acquire).then_some(POLL)
                 } else if !seen.load(Ordering::Acquire) {
                     Some(INITIAL_EVENT.saturating_sub(started.elapsed()))
+                } else if shared.polling_groups.load(Ordering::Acquire) {
+                    shared
+                        .playing
+                        .load(Ordering::Acquire)
+                        .then_some(POLL_GROUPS)
                 } else {
                     None
                 };
@@ -1237,6 +1275,13 @@ fn spawn_watcher(
                     && shared.volume.swap(u16::from(v), Ordering::AcqRel) != u16::from(v)
                 {
                     on_event(Event::Volume(v));
+                }
+                if (polling || shared.polling_groups.load(Ordering::Acquire))
+                    && shared.renderer.sonos.is_some()
+                    && asked_groups.elapsed() >= POLL_GROUPS
+                {
+                    asked_groups = Instant::now();
+                    on_event(Event::Groups);
                 }
             }
         });
@@ -1304,10 +1349,14 @@ fn spawn_renewer(shared: Arc<Shared>, renew: Receiver<()>, stop: Receiver<()>) {
                             if transport {
                                 shared.unsubscribed.store(false, Ordering::Release);
                             }
+                            if shared.is_topology(&sub.service) {
+                                shared.polling_groups.store(false, Ordering::Release);
+                            }
                             s
                         }
                         Err(e) => {
                             log::info!("upnp: no events from {}: {e}", shared.renderer.name);
+                            shared.lost_topology(&sub.service);
                             if transport {
                                 shared.unsubscribed.store(true, Ordering::Release);
                                 let _ = shared.look.try_send(());
@@ -1324,6 +1373,9 @@ fn spawn_renewer(shared: Arc<Shared>, renew: Receiver<()>, stop: Receiver<()>) {
                     // What happened before the renewals went through, which a
                     // renewed subscription does not repeat.
                     let _ = shared.look.try_send(());
+                    if shared.renderer.sonos.is_some() {
+                        (shared.on_event)(Event::Groups);
+                    }
                     if let Some(volume) = shared.volume()
                         && !shared.is_settling()
                         && shared.volume.swap(u16::from(volume), Ordering::AcqRel)
@@ -1344,6 +1396,8 @@ pub(crate) struct Change {
     /// Something about the transport moved: the state or the track.
     pub transport: bool,
     pub volume: Option<u8>,
+    /// A `ZoneGroupState` notification prompts a fresh household lookup.
+    pub groups: bool,
 }
 
 /// Read a GENA `NOTIFY` body: a property set whose `LastChange` holds an
@@ -1361,6 +1415,7 @@ pub(crate) fn parse_notify(body: &str) -> Change {
         {
             change.volume = Some(volume.min(100) as u8);
         }
+        change.groups |= property.child("ZoneGroupState").is_some();
         let Some(last) = property.child("LastChange") else {
             continue;
         };
@@ -1405,7 +1460,7 @@ mod tests {
             change,
             Change {
                 transport: true,
-                volume: None
+                ..Change::default()
             }
         );
     }
@@ -1416,8 +1471,8 @@ mod tests {
         assert_eq!(
             change,
             Change {
-                transport: false,
-                volume: Some(37)
+                volume: Some(37),
+                ..Change::default()
             }
         );
     }
@@ -1428,8 +1483,20 @@ mod tests {
         assert_eq!(
             parse_notify(body),
             Change {
-                transport: false,
-                volume: Some(31)
+                volume: Some(31),
+                ..Change::default()
+            }
+        );
+    }
+
+    #[test]
+    fn a_sonos_household_says_its_groups_changed() {
+        let body = r#"<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0"><e:property><ZoneGroupState>&lt;ZoneGroupState/&gt;</ZoneGroupState></e:property></e:propertyset>"#;
+        assert_eq!(
+            parse_notify(body),
+            Change {
+                groups: true,
+                ..Change::default()
             }
         );
     }

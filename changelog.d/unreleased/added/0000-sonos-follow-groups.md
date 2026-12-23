@@ -1,0 +1,1 @@
+- **kōan follows group changes in the Sonos app.** Remove a room and kōan keeps control of playback in the remaining rooms. The Output menu shows the updated group.

@@ -9,9 +9,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::thread;
+use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-use sonos_mgr::{Error, Excess, Failure, Generation, Group, Household, Request, Response};
+use sonos_mgr::{
+    Error, Excess, Failure, Followed, Generation, Group, Household, Request, Response,
+};
 pub use sonos_mgr::{Limits, Room};
 use url::Url;
 
@@ -346,6 +349,69 @@ pub fn regroup(renderer: &Renderer, room: &str, join: bool) -> Result<Regrouped,
     Regrouped::since(&before, &now)
 }
 
+/// How long to look for the music on another speaker after a speaker stops. The
+/// stop can arrive before the topology change.
+const LOOK: Duration = Duration::from_secs(1);
+
+/// How long to wait for a new coordinator to describe itself.
+const TAKEN_OVER: Duration = Duration::from_secs(10);
+
+/// Follow external changes to the group `renderer` led, such as changes
+/// in the Sonos app. `rooms` lists its previous members. `ours` recognises
+/// the URIs koan supplied. `stopped` is true if `renderer` has stopped.
+///
+/// A departing follower falls silent. When the coordinator leaves, another
+/// member takes over at the same URI. An error means that kōan could not find
+/// out.
+pub fn follow(
+    renderer: &Renderer,
+    rooms: &[String],
+    stopped: bool,
+    ours: impl Fn(&str) -> bool,
+) -> Result<Regrouped, String> {
+    let (sonos, household, _) = group_with(renderer)?;
+    let wait = if stopped { LOOK } else { Duration::ZERO };
+    let followed = household.follow(&sonos.player, rooms, wait, ours);
+    crate::signal::engine_changed().bump();
+    let own = match followed.map_err(|e| e.to_string())? {
+        Followed::Moved(group) => {
+            let until = Instant::now() + TAKEN_OVER;
+            let lead = loop {
+                match leader(&group) {
+                    Err(_) if Instant::now() < until => {
+                        thread::sleep(Duration::from_millis(300));
+                    }
+                    lead => break lead?,
+                }
+            };
+            log::info!("sonos: {} leads the group now; following it", lead.name);
+            super::discovery::left_group(&sonos.player);
+            return Ok(Regrouped {
+                name: group.name(),
+                lead: Some(lead),
+            });
+        }
+        Followed::Stayed(own) => own,
+    };
+    find_missing(&household);
+    // A room removed from the group no longer plays anything, so mark it as
+    // free.
+    for room in rooms.iter().filter(|r| !own.has(r)) {
+        if known(room).is_some_and(|(_, g)| g.players.len() == 1) {
+            super::discovery::left_group(room);
+        }
+    }
+    let leads = own.coordinator == sonos.player && !own.rooms.is_empty();
+    Ok(Regrouped {
+        name: if leads {
+            own.name()
+        } else {
+            renderer.name.clone()
+        },
+        lead: None,
+    })
+}
+
 /// The rooms in the group of `player`, including `player`.
 fn rooms_with(player: &str) -> Vec<Room> {
     known(player).map(|(_, g)| g.rooms).unwrap_or_default()
@@ -590,8 +656,6 @@ fn read_each_household(renderers: &[Renderer]) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
     use crate::upnp::fake::FakeRenderer;
 
