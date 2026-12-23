@@ -379,8 +379,9 @@ group. The music continues in the other rooms.
   tracks that need conversion without EQ. To allow access from another
   network, such as a smart home network, set
   [`renderer_port`](../reference/configuration.md) and open those ports.
-- **Regrouping in the Sonos app while kōan plays** can stop the music. Pick the
-  group again under Output.
+- **Group changes in the Sonos app** also appear in Output during playback.
+  If you remove the room that leads the group, kōan follows the music to
+  the remaining rooms.
 
 ## Controlling and moving
 

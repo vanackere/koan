@@ -880,6 +880,7 @@ pub fn to_link(cmd: PlayerCommand) -> Result<Routed, String> {
         | PlayerCommand::ResumeRendererMissed
         | PlayerCommand::Regrouping(_)
         | PlayerCommand::Regrouped { .. }
+        | PlayerCommand::Followed { .. }
         | PlayerCommand::ReleaseRenderer(_)
         | PlayerCommand::SetRendererVolume(_)
         | PlayerCommand::RestorePlayMode(_)

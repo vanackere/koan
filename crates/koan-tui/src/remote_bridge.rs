@@ -322,6 +322,7 @@ fn command_loop(client: GraphQLClient, rx: Receiver<PlayerCommand>) {
             | PlayerCommand::ResumeRendererMissed
             | PlayerCommand::Regrouping(_)
             | PlayerCommand::Regrouped { .. }
+            | PlayerCommand::Followed { .. }
             | PlayerCommand::ReleaseRenderer(_)
             | PlayerCommand::SetRendererVolume(_)
             | PlayerCommand::Renderer { .. } => {

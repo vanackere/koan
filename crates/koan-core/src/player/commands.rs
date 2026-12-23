@@ -213,6 +213,13 @@ pub enum PlayerCommand {
         udn: String,
         now: Option<(String, Option<Box<crate::upnp::Connection>>)>,
     },
+    /// Result of `upnp::follow_group` after an external change to the Sonos
+    /// group on `udn`. `now` has the same meaning as in `Regrouped`.
+    Followed {
+        lookup: u64,
+        why: crate::upnp::Lookup,
+        now: Option<(String, Option<Box<crate::upnp::Connection>>)>,
+    },
     /// The app is quitting. Stop the renderer, which would otherwise play out
     /// its buffer and be left on a URL nothing serves, then answer. Nothing
     /// else changes: the session as saved is what the next launch resumes.

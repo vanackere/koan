@@ -103,6 +103,19 @@ pub(super) struct RendererLink {
     /// Deadline for ignoring stops during regrouping. See
     /// `PlayerCommand::Regrouping`.
     regrouping: Option<Instant>,
+    /// Last known Sonos room IDs, including this player. Empty for other renderers.
+    rooms: Vec<String>,
+    /// A group lookup is in progress. Ignore stops as during `regrouping`.
+    following: bool,
+    /// Another group check came due during a lookup or regrouping.
+    follow_again: bool,
+    /// The number of the current lookup. The player ignores the results of
+    /// earlier lookups.
+    lookup: u64,
+    /// Set when a lookup confirms that the speaker stopped without a group
+    /// change. The player then handles the stop. Cleared when the speaker plays
+    /// again.
+    stop_confirmed: bool,
     /// The speaker stopped without fetching a converted track. Skip further
     /// conversions on this connection.
     cut_off: bool,
@@ -246,7 +259,14 @@ impl RendererLink {
     }
 
     fn is_regrouping(&self) -> bool {
-        self.regrouping.is_some_and(|until| Instant::now() < until)
+        self.following || self.regrouping.is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Refresh the room IDs from the household cache.
+    fn note_rooms(&mut self) {
+        if let Some(sonos) = &self.session.renderer().sonos {
+            self.rooms = upnp::sonos::players_with(&sonos.player);
+        }
     }
 }
 
@@ -609,15 +629,22 @@ impl Player {
                 volume: session.volume(),
                 problem: None,
             }));
-            self.renderer = Some(RendererLink {
+            let mut link = RendererLink {
                 session,
                 tag,
                 refused: Vec::new(),
                 reloading: false,
                 reloads: 0,
                 regrouping: None,
+                rooms: Vec::new(),
+                following: false,
+                follow_again: false,
+                lookup: 0,
+                stop_confirmed: false,
                 cut_off: false,
-            });
+            };
+            link.note_rooms();
+            self.renderer = Some(link);
             self.read_room_volumes();
         }
 
@@ -649,6 +676,93 @@ impl Player {
         }
     }
 
+    /// Check the active group for external changes. `Followed` carries the result.
+    fn follow_group(&mut self, why: upnp::Lookup) {
+        let tokens: Vec<String> = self
+            .renderer_play()
+            .map(|play| play.tokens().into_iter().map(str::to_owned).collect())
+            .unwrap_or_default();
+        let tx = self.commands.tx.clone();
+        let Some(link) = self.renderer.as_mut() else {
+            return;
+        };
+        if link.session.renderer().sonos.is_none() || link.session.is_lost() {
+            return;
+        }
+        if link.is_regrouping() {
+            link.follow_again = true;
+            return;
+        }
+        static LOOKUP: AtomicU64 = AtomicU64::new(0);
+        link.following = true;
+        link.lookup = LOOKUP.fetch_add(1, Ordering::Relaxed) + 1;
+        let renderer = link.session.renderer().clone();
+        upnp::follow_group(renderer, link.rooms.clone(), tokens, why, link.lookup, &tx);
+    }
+
+    /// A coordinator that stops or changes track may have left its group
+    /// while the other rooms kept playing. Return `true` to defer the stop
+    /// while checking the group.
+    fn asks_after_group(&mut self, why: upnp::Lookup) -> bool {
+        let asks = self
+            .renderer
+            .as_ref()
+            .is_some_and(|link| link.rooms.len() > 1 && !link.stop_confirmed);
+        if asks {
+            self.follow_group(why);
+        }
+        asks
+    }
+
+    /// Apply `follow_group`'s result if the same renderer still awaits it.
+    pub(super) fn renderer_followed(
+        &mut self,
+        lookup: u64,
+        why: upnp::Lookup,
+        now: Option<(String, Option<Box<Connection>>)>,
+    ) {
+        let Some(link) = self
+            .renderer
+            .as_mut()
+            .filter(|l| l.following && l.lookup == lookup)
+        else {
+            return;
+        };
+        link.following = false;
+        // `Regrouped` supplies the result of koan's own change.
+        if link.is_regrouping() {
+            link.follow_again = true;
+            return;
+        }
+        let again = std::mem::take(&mut link.follow_again);
+        // Accept the stop even if the lookup failed. Otherwise, kōan would keep
+        // asking a speaker that never answers.
+        link.stop_confirmed = why != upnp::Lookup::Changed;
+        match now {
+            Some((_, Some(connection))) => {
+                self.remember_renderer(Some(&connection));
+                self.use_renderer(Some(connection));
+                return;
+            }
+            Some((name, None)) => {
+                link.note_rooms();
+                let renamed = self.shared_state.renderer().is_some_and(|o| o.name != name);
+                if renamed {
+                    let udn = link.session.renderer().udn.clone();
+                    self.remember_output(Some((&udn, &name)));
+                    self.shared_state.update_renderer(|o| o.name = name);
+                    self.read_room_volumes();
+                }
+            }
+            None => {}
+        }
+        if again {
+            self.follow_group(upnp::Lookup::Changed);
+        } else if let Some(link) = self.renderer.as_ref() {
+            link.session.look();
+        }
+    }
+
     /// Apply the group change if `udn` is still the output. A new coordinator
     /// continues from the current position, playing or paused as the listener
     /// last chose.
@@ -672,6 +786,7 @@ impl Player {
                 self.use_renderer(Some(connection));
             }
             Some((name, None)) => {
+                link.note_rooms();
                 self.remember_output(Some((udn, &name)));
                 self.shared_state.update_renderer(|o| o.name = name);
             }
@@ -679,8 +794,12 @@ impl Player {
         }
         // The player ignored the reports sent during regrouping, so read the
         // state again.
-        if let Some(link) = self.renderer.as_ref() {
+        let again = self.renderer.as_mut().is_some_and(|link| {
             link.session.look();
+            std::mem::take(&mut link.follow_again)
+        });
+        if again {
+            self.follow_group(upnp::Lookup::Changed);
         }
     }
 
@@ -1487,6 +1606,7 @@ impl Player {
                     play.unsent |= play.loaded && play.tokens().iter().any(here);
                 }
             }
+            session::Event::Groups => self.follow_group(upnp::Lookup::Changed),
             // The lookup is for a track, so ignore the session number.
             // The event wakes the loop to hand over the next track.
             session::Event::Addressed => self.open_addressed(),
@@ -1635,6 +1755,9 @@ impl Player {
             {
                 return;
             }
+            if self.asks_after_group(upnp::Lookup::Stopped) {
+                return;
+            }
             log::info!(
                 "upnp: renderer is playing something else: {}",
                 crate::remote::media::loggable(&snap.track_uri)
@@ -1643,6 +1766,11 @@ impl Player {
             return;
         }
 
+        if snap.transport == session::Transport::Playing
+            && let Some(link) = self.renderer.as_mut()
+        {
+            link.stop_confirmed = false;
+        }
         let Some((link, session)) = self.on_renderer() else {
             return;
         };
@@ -1726,6 +1854,9 @@ impl Player {
                     if !play.played && snap.transport == session::Transport::Stopped {
                         return;
                     }
+                    if self.asks_after_group(upnp::Lookup::Stopped) {
+                        return;
+                    }
                     // Stopped at the renderer while paused here. Some forget
                     // the track when they stop, so play must load it again.
                     self.renderer_released();
@@ -1734,18 +1865,7 @@ impl Player {
                 if play.started.elapsed() < START_GRACE {
                     return;
                 }
-                // After a gap, it may have played the track unheard.
-                if !play.heard
-                    && play.cut.is_none()
-                    && link.session.is_at_server(&play.current.token)
-                {
-                    link.session.give_up_on_server();
-                    let at = self.shared_state.position_ms();
-                    if let Err(e) = self.restart_current(at) {
-                        log::error!("upnp: could not serve file locally: {e}");
-                    }
-                    return;
-                }
+                let (unheard, gap) = (!play.heard, play.cut.is_some());
                 let decoded = play.stream.as_ref().map(|s| s.finished);
                 let at = self.shared_state.position_ms();
                 let duration = self.shared_state.duration_ms();
@@ -1758,9 +1878,30 @@ impl Player {
                     }
                     None => duration > 0 && at + END_TOLERANCE_MS >= duration,
                 };
+                // At the end of a track, check the group only once, so that the
+                // next track is not delayed.
+                if self.asks_after_group(if finished {
+                    upnp::Lookup::Ended
+                } else {
+                    upnp::Lookup::Stopped
+                }) {
+                    return;
+                }
                 if let Some(at) = self.ran_dry(&snap) {
                     log::info!("upnp: renderer ran out of music at {at}ms; carrying on");
                     self.reload_on_renderer(at);
+                    return;
+                }
+                // After a gap, it may have played the track unheard.
+                if unheard
+                    && !gap
+                    && let Some((link, play)) = self.renderer.as_ref().zip(self.renderer_play())
+                    && link.session.is_at_server(&play.current.token)
+                {
+                    link.session.give_up_on_server();
+                    if let Err(e) = self.restart_current(at) {
+                        log::error!("upnp: could not serve file locally: {e}");
+                    }
                     return;
                 }
                 let unfetched = self
@@ -2478,7 +2619,11 @@ mod tests {
         other.live_in(household);
         upnp::discovery::found(lead.clone());
         r.player.process_command(PlayerCommand::UseRenderer(None));
-        let connection = upnp::open(lead, &r.player.command_sender()).unwrap();
+        let connection = upnp::open(
+            upnp::sonos::resolve(lead).unwrap(),
+            &r.player.command_sender(),
+        )
+        .unwrap();
         r.player
             .process_command(PlayerCommand::UseRenderer(Some(Box::new(connection))));
         r.player.process_command(PlayerCommand::Play(r.ids[0]));
@@ -2537,6 +2682,96 @@ mod tests {
         );
         assert_eq!(r.state(), PlaybackState::Paused);
         assert!(!other.actions().iter().any(|a| a == "Play"));
+    }
+
+    /// When the Sonos app removes the coordinator, the other room keeps
+    /// playing the same URL and koan follows it.
+    #[test]
+    fn the_output_follows_a_group_whose_leader_was_taken_out_elsewhere() {
+        let (mut r, other) = playing_group("RINCON_AP1", "RINCON_AP2");
+        r.fake.taken_out(&other);
+        r.pump_until(|p| {
+            p.shared_state
+                .renderer()
+                .is_some_and(|o| o.udn == "uuid:RINCON_AP2_MR")
+        });
+        r.settle();
+        assert_eq!(r.state(), PlaybackState::Playing);
+        assert_eq!(other.state.lock().transport, "PLAYING");
+        assert!(r.player.shared_state.position_ms() >= 3_000);
+    }
+
+    /// kōan checks the group again on each stop, even just after another
+    /// lookup.
+    #[test]
+    fn a_leader_taken_out_right_after_another_change_is_followed() {
+        let (mut r, other) = playing_group("RINCON_RC1", "RINCON_RC2");
+        r.player.follow_group(upnp::Lookup::Changed);
+        r.pump_until(|p| p.renderer.as_ref().is_some_and(|l| !l.following));
+        r.past_grace();
+        r.fake.hand_group_to(&other);
+        r.link().session.look();
+        r.pump_until(|p| {
+            p.shared_state
+                .renderer()
+                .is_some_and(|o| o.udn == "uuid:RINCON_RC2_MR")
+        });
+        r.settle();
+        assert_eq!(r.state(), PlaybackState::Playing);
+    }
+
+    /// The new coordinator may not answer for a few seconds.
+    #[test]
+    fn a_new_leader_slow_to_answer_is_followed() {
+        let (mut r, other) = playing_group("RINCON_SL1", "RINCON_SL2");
+        r.past_grace();
+        other.away.store(true, Ordering::Release);
+        r.fake.hand_group_to(&other);
+        r.link().session.look();
+        let back = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < back {
+            r.step(Duration::from_millis(50));
+            assert_eq!(r.state(), PlaybackState::Playing, "still asking");
+        }
+        other.away.store(false, Ordering::Release);
+        r.pump_until(|p| {
+            p.shared_state
+                .renderer()
+                .is_some_and(|o| o.udn == "uuid:RINCON_SL2_MR")
+        });
+        r.settle();
+        assert_eq!(r.state(), PlaybackState::Playing);
+    }
+
+    /// Removing a follower in the Sonos app silences it. The output name
+    /// lists the remaining rooms.
+    #[test]
+    fn a_room_taken_out_elsewhere_leaves_the_output_playing() {
+        let (mut r, other) = playing_group("RINCON_OU1", "RINCON_OU2");
+        let name = |r: &Rig| r.player.shared_state.renderer().unwrap().name;
+        other.taken_out(&r.fake.clone());
+        r.pump_until(|p| {
+            p.shared_state
+                .renderer()
+                .is_some_and(|o| o.name == "RINCON_OU1")
+        });
+        r.settle();
+        assert_eq!(name(&r), "RINCON_OU1");
+        assert_eq!(r.state(), PlaybackState::Playing);
+        assert_eq!(r.count("SetAVTransportURI"), 1, "the track plays on");
+    }
+
+    /// Stopping the coordinator without changing the group pauses koan.
+    #[test]
+    fn a_group_stopped_elsewhere_pauses() {
+        let (mut r, _other) = playing_group("RINCON_ST1", "RINCON_ST2");
+        r.past_grace();
+        r.fake.press_stop(0);
+        r.pump_until(|p| p.shared_state.playback_state() == PlaybackState::Paused);
+        assert_eq!(
+            r.player.shared_state.renderer().unwrap().udn,
+            "uuid:RINCON_ST1_MR"
+        );
     }
 
     #[test]

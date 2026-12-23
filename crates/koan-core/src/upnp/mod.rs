@@ -161,6 +161,56 @@ pub fn group_room(
     result
 }
 
+/// Why the player checks a Sonos group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lookup {
+    /// A topology event arrived, or the polling interval elapsed.
+    Changed,
+    /// The speaker stopped before the end of the track.
+    Stopped,
+    /// The speaker stopped where the track ends.
+    Ended,
+}
+
+/// Run `sonos::follow` off the player thread and return the result through
+/// `PlayerCommand::Followed` with `lookup` and `why`. `rooms` lists the last
+/// known members of `renderer`'s group. `tokens` identify its current and
+/// queued tracks.
+pub fn follow_group(
+    renderer: Renderer,
+    rooms: Vec<String>,
+    tokens: Vec<String>,
+    why: Lookup,
+    lookup: u64,
+    player: &crossbeam_channel::Sender<crate::player::commands::PlayerCommand>,
+) {
+    use crate::player::commands::PlayerCommand;
+    let tx = player.clone();
+    let look = move || {
+        let ours = |uri: &str| tokens.iter().any(|t| uri.contains(t.as_str()));
+        let now = sonos::follow(&renderer, &rooms, why == Lookup::Stopped, ours)?;
+        let connection = now.lead.map(|lead| open(lead, &tx)).transpose()?;
+        Ok::<_, String>((now.name, connection.map(Box::new)))
+    };
+    let tx = player.clone();
+    let spawned = std::thread::Builder::new()
+        .name("koan-sonos-follow".into())
+        .spawn(move || {
+            let now = look()
+                .inspect_err(|e| log::info!("sonos: could not follow the group: {e}"))
+                .ok();
+            let _ = tx.send(PlayerCommand::Followed { lookup, why, now });
+        });
+    if let Err(e) = spawned {
+        log::warn!("sonos: could not follow the group: {e}");
+        let _ = player.try_send(PlayerCommand::Followed {
+            lookup,
+            why,
+            now: None,
+        });
+    }
+}
+
 /// Set the Sonos room `room` of the group `udn` to the volume recorded by
 /// `sonos::want_room_volume`. The other rooms keep their volume.
 pub fn set_room_volume(udn: &str, room: &str) -> Result<(), String> {

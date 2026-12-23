@@ -59,6 +59,8 @@ pub struct FakeRenderer {
     /// Simulate a firewall that allows replies but blocks track requests
     /// and events.
     pub cut_off: std::sync::atomic::AtomicBool,
+    /// Drop every connection.
+    pub away: std::sync::atomic::AtomicBool,
     /// Acknowledge `Play` but stay stopped to simulate a failed fetch.
     pub silent: std::sync::atomic::AtomicBool,
     /// Refuse `Play` after a pause to simulate Sonos dropping a stream
@@ -94,6 +96,7 @@ impl FakeRenderer {
             refuses_uri: Default::default(),
             reads: Default::default(),
             cut_off: Default::default(),
+            away: Default::default(),
             silent: Default::default(),
             drops_streams: Default::default(),
             off: Default::default(),
@@ -109,6 +112,9 @@ impl FakeRenderer {
                 if serving.off.load(std::sync::atomic::Ordering::Acquire) {
                     // Dropping the listener closes the port.
                     return;
+                }
+                if serving.away.load(std::sync::atomic::Ordering::Acquire) {
+                    continue;
                 }
                 let fake = serving.clone();
                 thread::spawn(move || fake.handle(stream));
@@ -222,8 +228,39 @@ impl FakeRenderer {
                 .push(moved),
             None => groups.push(vec![moved]),
         }
+        drop(groups);
         // A player that leaves a group stops playing.
         self.state.lock().transport = "STOPPED";
+    }
+
+    /// Simulate removing this speaker in the Sonos app. If it led the
+    /// group, `other` takes over at the same URI and position.
+    pub fn taken_out(&self, other: &Self) {
+        self.hand_group_to(other);
+        self.notify_transport();
+        for speaker in [self, other] {
+            speaker.send(
+                "<e:property><ZoneGroupState>&lt;ZoneGroupState/&gt;</ZoneGroupState></e:property>",
+            );
+        }
+    }
+
+    /// Like `taken_out`, but sends no event.
+    pub fn hand_group_to(&self, other: &Self) {
+        let household = self.household.lock().clone().expect("a household");
+        let led = household
+            .lock()
+            .iter()
+            .any(|g| g[0].0 == *self.player.lock());
+        if led {
+            let (uri, at) = {
+                let s = self.state.lock();
+                (s.uri.clone(), s.position_ms)
+            };
+            let mut s = other.state.lock();
+            (s.uri, s.position_ms, s.transport) = (uri, at, "PLAYING");
+        }
+        self.move_to(None);
     }
 
     fn zone_group_state(&self) -> String {
