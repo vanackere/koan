@@ -582,7 +582,12 @@ impl Animated {
         cx: &mut App,
         paint: impl FnOnce(&mut Window, &mut App),
     ) {
+        // On Linux, GPUI draws subpixel text without writing alpha. On a
+        // clear layer texture, that leaves the text invisible.
+        let mode = cx.text_rendering_mode();
+        cx.set_text_rendering_mode(TextRenderingMode::Grayscale);
         window.paint_layer_group(bounds, program.gpui(), self.0.uniforms.clone(), cx, paint);
+        cx.set_text_rendering_mode(mode);
     }
 
     /// Paints the quad over `bounds`, drawn by `program`, sampling `image`.
@@ -835,5 +840,27 @@ mod tests {
             });
             assert_eq!(drawn, programs.map(|program| program.name));
         }
+    }
+
+    /// A layer uses grayscale for its text, then restores the app's text
+    /// rendering mode.
+    #[gpui::test]
+    fn a_layer_paints_its_text_in_grayscale(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_text_rendering_mode(TextRenderingMode::Subpixel));
+        let mut cx = cx.add_empty_window();
+        cx.draw(Point::default(), size(px(100.0), px(100.0)), |_, _| {
+            canvas(
+                |_, _, _| (),
+                |bounds, _, window, cx| {
+                    let mut inside = None;
+                    Animated::new().paint_layer(&FIRST, bounds, window, cx, |_, cx| {
+                        inside = Some(cx.text_rendering_mode());
+                    });
+                    assert_eq!(inside, Some(TextRenderingMode::Grayscale));
+                    assert_eq!(cx.text_rendering_mode(), TextRenderingMode::Subpixel);
+                },
+            )
+            .size_full()
+        });
     }
 }

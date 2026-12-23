@@ -1,0 +1,1 @@
+- **Synced lyrics now show on Linux with subpixel antialiasing.** The lyrics panel stayed empty, and some other text disappeared while it moved.
