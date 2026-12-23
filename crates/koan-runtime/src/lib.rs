@@ -3814,7 +3814,7 @@ impl KoanEngine {
             Some(to) => offload::sequenced(move || {
                 // Only devices that support `GroupRoom` list rooms. Without
                 // an `ack`, older devices ignore the command silently.
-                if !koan_core::remote::devices::lists_rooms(&to, &output) {
+                if !koan_core::remote::devices::lists_rooms(&to, Some(&output)) {
                     return Err(KoanError::Player {
                         message: "That device cannot group speakers. It may need updating.".into(),
                     });
@@ -3827,6 +3827,32 @@ impl KoanEngine {
             .boxed(),
             None => offload::offload(move || {
                 koan_core::upnp::group_room(&output, &room, join, &self.state, &self.tx)
+                    .map_err(|message| KoanError::Audio { message })
+            })
+            .boxed(),
+        }
+    }
+
+    /// Select Sonos room `room` alone on the device in view. If its group
+    /// is the active output, remove the other rooms.
+    pub fn use_room(
+        self: Arc<Self>,
+        room: String,
+    ) -> impl Future<Output = Result<(), KoanError>> + Send + 'static {
+        // Taken now, as in `select_output`.
+        let choice = koan_core::upnp::choose();
+        match koan_core::remote::devices::target() {
+            Some(to) => offload::sequenced(move || {
+                if !koan_core::remote::devices::lists_rooms(&to, None) {
+                    return Err(KoanError::Player {
+                        message: "That device cannot group speakers. It may need updating.".into(),
+                    });
+                }
+                self.command_target(&to, koan_core::remote::link::LinkCommand::UseRoom { room })
+            })
+            .boxed(),
+            None => offload::offload(move || {
+                koan_core::upnp::use_room(&room, choice, &self.state, &self.tx)
                     .map_err(|message| KoanError::Audio { message })
             })
             .boxed(),

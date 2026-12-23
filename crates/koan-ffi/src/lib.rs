@@ -1813,6 +1813,12 @@ impl KoanEngine {
         self.0.clone().group_room(output, room, join).await
     }
 
+    /// Select Sonos room `room` alone on the device in view. If its group
+    /// is the active output, remove the other rooms.
+    pub async fn use_room(self: Arc<Self>, room: String) -> Result<(), KoanError> {
+        self.0.clone().use_room(room).await
+    }
+
     /// Set the volume of Sonos room `room`, 0–100, in the group `output` of the
     /// device in view. The other rooms keep their volume. If several volumes
     /// are requested in a row, only the last one is set.

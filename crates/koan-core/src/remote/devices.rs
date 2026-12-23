@@ -2169,16 +2169,16 @@ pub fn last_report(id: &str) -> Option<LinkState> {
     with(|s| reported(s, id).map(|(state, _)| state.clone()))
 }
 
-/// Whether the last report from `id` lists rooms for `output`. Only devices
-/// that support `GroupRoom` list rooms.
-pub fn lists_rooms(id: &str, output: &str) -> bool {
+/// Whether `id` last reported rooms for `output`, or for any output if
+/// `None`. Only devices that support `GroupRoom` and `UseRoom` list rooms.
+pub fn lists_rooms(id: &str, output: Option<&str>) -> bool {
     with(|s| {
         reported(s, id)
             .and_then(|(state, _)| state.outputs.as_ref())
             .is_some_and(|o| {
                 o.renderers
                     .iter()
-                    .any(|r| r.id == output && !r.rooms.is_empty())
+                    .any(|r| output.is_none_or(|o| r.id == o) && !r.rooms.is_empty())
             })
     })
 }

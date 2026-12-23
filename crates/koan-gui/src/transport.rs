@@ -3,6 +3,7 @@
 //! Left, the record and track playing; centre, the controls over the seek
 //! slider; right, the format, the sleep and output menus, and EQ.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use koan_kit::app::*;
@@ -589,8 +590,20 @@ struct OutputView {
 /// the one in use on `surface`, its glyph in the accent, ticked. Each device
 /// has its EQ button, in the accent while an EQ is in force there. Under the
 /// renderer in use, its own volume and what it is sent.
+///
+/// Each Sonos room has one row. Press it to play there alone. With a Sonos
+/// output selected, checkboxes add rooms to the group or remove them.
 fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
-    let menu = menu.width(ThemeMenu::PICKER_WIDTH);
+    let boxes = view
+        .outputs
+        .iter()
+        .flat_map(|o| &o.renderers)
+        .any(|r| !r.rooms.is_empty());
+    let menu = menu.width(if boxes {
+        ThemeMenu::BOXES_WIDTH
+    } else {
+        ThemeMenu::PICKER_WIDTH
+    });
     let mut menu = menu.section("output");
     let Some(outputs) = &view.outputs else {
         // This device's own outputs are on their way; another device that
@@ -613,11 +626,12 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
     };
     // The EQ of the device a row names, which need not be the one in use;
     // lit while it has one.
-    let eq = |entry: MenuEntry, id: String, on: bool| {
-        entry.lit_action(Icon::Filters, "eq for this output", on, move |_, _, cx| {
+    let eq_for = |entry: MenuEntry, help: &'static str, id: String, on: bool| {
+        entry.lit_action(Icon::Filters, help, on, move |_, _, cx| {
             crate::settings::open_eq(Some(id.clone()), cx);
         })
     };
+    let eq = |entry, id, on| eq_for(entry, "eq for this output", id, on);
     let here = outputs.owner.is_none();
     if let Some(owner) = &outputs.owner {
         menu = menu.item(MenuEntry::data(format!("on {owner}")).disabled(true));
@@ -654,66 +668,101 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
             id,
         ));
     }
-    let mut playing = None;
-    let mut limited = false;
-    let mut group = None;
-    for renderer in &outputs.renderers {
-        let id = OutputChoice::Renderer {
-            udn: renderer.id.clone(),
-        };
-        let chosen = outputs.current == id;
+    let playing = outputs
+        .renderers
+        .iter()
+        .find(|r| outputs.current == OutputChoice::Renderer { udn: r.id.clone() });
+    let group = playing.filter(|r| !r.rooms.is_empty());
+    for place in places(&outputs.renderers) {
+        let renderer = place.of;
+        let chosen = playing.is_some_and(|p| p.id == renderer.id);
         let busy = renderer.busy && !chosen;
+        let together = place.room.is_some() && renderer.rooms.len() > 1;
         let problem = view.problem.as_ref().filter(|_| chosen && here);
-        let detail = match (problem, busy) {
-            (Some(problem), _) => problem.clone(),
-            (None, true) => "in use by something else".to_owned(),
-            (None, false) => {
-                // Its EQ first, as under a device: a long make and model is
-                // cut short.
-                let made = if renderer.detail.is_empty() {
-                    "upnp"
-                } else {
-                    &renderer.detail
-                };
-                format!("{} · {made}", preset_name(renderer))
-            }
+        let detail = if let Some(problem) = problem {
+            problem.clone()
+        } else if busy {
+            "in use by something else".to_owned()
+        } else if together && chosen {
+            "in sync".to_owned()
+        } else if together {
+            format!("grouped as {}", renderer.name)
+        } else {
+            // Its EQ first, as under a device: a long make and model is
+            // cut short.
+            let made = if renderer.detail.is_empty() {
+                "upnp"
+            } else {
+                &renderer.detail
+            };
+            format!("{} · {made}", preset_name(renderer))
         };
         let shaped = renderer.preset.is_some() || renderer.unsaved;
-        let entry = eq(
-            MenuEntry::data(renderer.name.clone())
-                .icon(Icon::Speaker)
-                .reach(Icon::Wifi)
-                .rich(detail)
-                .warns(problem.is_some() || busy),
-            renderer.id.clone(),
-            shaped,
-        );
-        menu = menu.item(if busy {
-            let name = renderer.name.clone();
-            entry.on_click(move |_, window, cx| {
-                let choice = id.clone();
-                take_over(&name, "play here", window, cx, move |cx| {
-                    let choice = choice.clone();
+        let entry = MenuEntry::data(place.name.to_owned())
+            .icon(Icon::Speaker)
+            .reach(Icon::Wifi)
+            .rich(detail)
+            .warns(problem.is_some() || busy)
+            .checked(chosen)
+            .lit(together && chosen);
+        // A group has the EQ of the room that leads it. Pressing the row of
+        // a room grouped elsewhere plays there alone, with its own.
+        let entry = match (together, chosen) {
+            (false, _) => eq(entry, renderer.id.clone(), shaped),
+            (true, true) => eq_for(entry, "eq for this group", renderer.id.clone(), shaped),
+            (true, false) => entry,
+        };
+        let entry = match (group, place.room) {
+            // The only room in use cannot leave its group, so it shows a tick
+            // instead of a checkbox.
+            (Some(group), Some(room)) if !(chosen && !together) => {
+                room_box(entry, group, room, chosen, busy)
+            }
+            _ => entry,
+        };
+        let play: Rc<dyn Fn(&mut App)> = match place.room {
+            Some(room) => {
+                let room = room.id.clone();
+                Rc::new(move |cx| {
+                    let room = room.clone();
+                    command(cx, "select output", move |e| e.use_room(room));
+                })
+            }
+            None => {
+                let udn = renderer.id.clone();
+                Rc::new(move |cx| {
+                    let choice = OutputChoice::Renderer { udn: udn.clone() };
                     command(cx, "select output", move |e| e.select_output(choice));
-                });
+                })
+            }
+        };
+        menu = menu.item(if busy {
+            let name = place.name.to_owned();
+            entry.on_click(move |_, window, cx| {
+                let play = play.clone();
+                take_over(&name, "play here", window, cx, move |cx| play(cx));
             })
         } else {
-            choice(entry, chosen, id)
+            entry.stays_open().on_click(move |_, _, cx| play(cx))
         });
-        if chosen {
-            playing = Some(renderer.name.clone());
-            // A Sonos player has limits of its own.
-            limited = !renderer.rooms.is_empty();
-            group = Some(renderer).filter(|r| !r.rooms.is_empty());
+        // A single room uses the group slider below.
+        if let Some(room) = place.room.filter(|_| together && chosen) {
+            menu = room_volume(menu, renderer, room);
         }
     }
     if here && view.blocked && outputs.renderers.is_empty() {
         menu = menu.note(blocked_note());
     }
-    let Some(name) = playing else {
+    let Some(playing) = playing else {
         return menu;
     };
+    let name = &playing.name;
+    // A Sonos player has limits of its own.
+    let limited = !playing.rooms.is_empty();
     if let Some(volume) = outputs.volume {
+        if playing.rooms.len() > 1 {
+            menu = menu.section("all rooms");
+        }
         menu = menu.control(move |_, cx| {
             // Read as drawn, not as the menu opened: the menu stays up while
             // the volume moves.
@@ -733,9 +782,6 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
                 })
                 .into_any_element()
         });
-    }
-    if let Some(group) = group {
-        menu = rooms_menu(menu, group, &outputs.renderers);
     }
     if here {
         menu = menu.note(match &view.processed {
@@ -777,86 +823,102 @@ fn take_over(
     );
 }
 
-/// List Sonos rooms under the active group and tick its members. Clicking a
-/// room adds or removes it, once confirmed if it is in use. That warning
-/// takes precedence over the name of another group.
-fn rooms_menu(
-    menu: ThemeMenu,
-    group: &koan_runtime::OutputInfo,
-    renderers: &[koan_runtime::OutputInfo],
-) -> ThemeMenu {
-    let mut rooms: Vec<_> = renderers
+/// A network speaker's row: a renderer, or a room of a Sonos group.
+struct Place<'a> {
+    name: &'a str,
+    of: &'a koan_runtime::OutputInfo,
+    room: Option<&'a koan_runtime::OutputRoom>,
+}
+
+/// List Sonos rooms and other renderers together in name order.
+fn places(renderers: &[koan_runtime::OutputInfo]) -> Vec<Place<'_>> {
+    let mut places: Vec<_> = renderers
         .iter()
-        .flat_map(|r| r.rooms.iter().map(move |room| (r, room)))
+        .flat_map(|of| {
+            let alone = of.rooms.is_empty().then_some(Place {
+                name: &of.name,
+                of,
+                room: None,
+            });
+            let rooms = of.rooms.iter().map(move |room| Place {
+                name: &room.name,
+                of,
+                room: Some(room),
+            });
+            alone.into_iter().chain(rooms)
+        })
         .collect();
-    rooms.sort_by_key(|(_, room)| room.name.to_lowercase());
-    let mut menu = menu.section("rooms");
-    for (n, (of, room)) in rooms.into_iter().enumerate() {
-        let here = of.id == group.id;
-        let detail = if here {
-            "playing here".to_owned()
-        } else if of.busy {
-            "in use by something else".to_owned()
-        } else if of.rooms.len() > 1 {
-            format!("grouped as {}", of.name)
-        } else {
-            "not playing here".to_owned()
-        };
-        let (output, id) = (group.id.clone(), room.id.clone());
+    places.sort_by_key(|place| place.name.to_lowercase());
+    places
+}
+
+/// Add a checkbox that joins `room` to the active `group` or removes it.
+/// Ask before taking over a busy room.
+fn room_box(
+    entry: MenuEntry,
+    group: &koan_runtime::OutputInfo,
+    room: &koan_runtime::OutputRoom,
+    ticked: bool,
+    busy: bool,
+) -> MenuEntry {
+    let (output, id, name) = (group.id.clone(), room.id.clone(), room.name.clone());
+    let help = if ticked {
+        format!("take {name} out")
+    } else {
+        format!("play in {name} too")
+    };
+    entry.check_box(ticked, help, move |_, window, cx| {
+        let (output, id) = (output.clone(), id.clone());
         let regroup = move |cx: &mut App| {
             let (output, id) = (output.clone(), id.clone());
             command(cx, "group speakers", move |e| {
-                e.group_room(output, id, !here)
+                e.group_room(output, id, !ticked)
             });
         };
-        let busy = !here && of.busy;
-        let entry = MenuEntry::data(room.name.clone())
-            .icon(Icon::Speaker)
-            .rich(detail)
-            .warns(busy)
-            .checked(here)
-            // The only room of a group cannot leave it.
-            .disabled(here && group.rooms.len() == 1);
-        menu = menu.item(if busy {
-            let name = room.name.clone();
-            entry.on_click(move |_, window, cx| {
-                take_over(&name, "add", window, cx, regroup.clone());
-            })
+        if busy {
+            take_over(&name, "add", window, cx, regroup);
         } else {
-            entry.stays_open().on_click(move |_, _, cx| regroup(cx))
-        });
-        // When the group has only one room, the group slider above sets its
-        // volume.
-        if let Some(volume) = room.volume.filter(|_| here && group.rooms.len() > 1) {
-            let (output, id) = (group.id.clone(), room.id.clone());
-            menu = menu.control(move |_, cx| {
-                let now = cx
-                    .global::<Mirror>()
-                    .outputs
-                    .read(cx)
-                    .0
-                    .as_ref()
-                    .and_then(|o| {
-                        o.renderers
-                            .iter()
-                            .flat_map(|r| &r.rooms)
-                            .find(|r| r.id == id)?
-                            .volume
-                    })
-                    .unwrap_or(volume);
-                let (output, id) = (output.clone(), id.clone());
-                Level::new(("room-volume", n), u32::from(now), 100)
-                    .numbered()
-                    .on_commit(move |to, _, cx| {
-                        let to = (*to).min(100) as u8;
-                        let (output, id) = (output.clone(), id.clone());
-                        command(cx, "volume", move |e| e.set_room_volume(output, id, to));
-                    })
-                    .into_any_element()
-            });
+            regroup(cx);
         }
-    }
-    menu
+    })
+}
+
+/// Show `room`'s own volume slider beneath its row in group `of`.
+fn room_volume(
+    menu: ThemeMenu,
+    of: &koan_runtime::OutputInfo,
+    room: &koan_runtime::OutputRoom,
+) -> ThemeMenu {
+    let Some(volume) = room.volume else {
+        return menu;
+    };
+    let (output, id) = (of.id.clone(), room.id.clone());
+    menu.control(move |_, cx| {
+        let now = cx
+            .global::<Mirror>()
+            .outputs
+            .read(cx)
+            .0
+            .as_ref()
+            .and_then(|o| {
+                o.renderers
+                    .iter()
+                    .flat_map(|r| &r.rooms)
+                    .find(|r| r.id == id)?
+                    .volume
+            })
+            .unwrap_or(volume);
+        let slider = SharedString::from(format!("room-volume-{id}"));
+        let (output, id) = (output.clone(), id.clone());
+        Level::new(slider, u32::from(now), 100)
+            .numbered()
+            .on_commit(move |to, _, cx| {
+                let to = (*to).min(100) as u8;
+                let (output, id) = (output.clone(), id.clone());
+                command(cx, "volume", move |e| e.set_room_volume(output, id, to));
+            })
+            .into_any_element()
+    })
 }
 
 /// Why no network speaker shows while macOS keeps the app off the local
@@ -1934,6 +1996,46 @@ mod tests {
 
     use super::{Thumb, answer_after, known_duration, shown_position, thumb_after};
     use crate::mirror::Playhead;
+
+    /// Each room appears once, in name order alongside other renderers.
+    #[test]
+    fn each_sonos_room_has_a_row() {
+        let output = |id: &str, name: &str, rooms: &[&str]| koan_runtime::OutputInfo {
+            id: id.into(),
+            name: name.into(),
+            kind: "upnp".into(),
+            detail: String::new(),
+            busy: false,
+            preset: None,
+            unsaved: false,
+            rooms: rooms
+                .iter()
+                .map(|name| koan_runtime::OutputRoom {
+                    id: name.to_uppercase(),
+                    name: (*name).into(),
+                    volume: None,
+                })
+                .collect(),
+        };
+        let renderers = [
+            output("a", "Office", &["Office"]),
+            output("b", "Lounge + bathroom", &["Lounge", "bathroom"]),
+            output("c", "Hi-fi", &[]),
+        ];
+        let rows: Vec<_> = super::places(&renderers)
+            .iter()
+            .map(|p| (p.name, p.of.id.as_str(), p.room.is_some()))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("bathroom", "b", true),
+                ("Hi-fi", "c", false),
+                ("Lounge", "b", true),
+                ("Office", "a", true),
+            ]
+        );
+    }
 
     /// A stream that has not said how long it is yet leaves the seek bar
     /// the library's figure, not a disabled bar; once it says, it wins.

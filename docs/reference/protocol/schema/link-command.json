@@ -1307,6 +1307,22 @@
     },
     {
       "properties": {
+        "room": {
+          "type": "string"
+        },
+        "type": {
+          "const": "useRoom",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "room"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
         "device": {
           "type": "string"
         },

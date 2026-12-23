@@ -419,6 +419,9 @@ pub fn apply(
         LinkCommand::GroupRoom { output, room, join } => {
             crate::upnp::group_room(&output, &room, join, state, tx)
         }
+        LinkCommand::UseRoom { room } => {
+            crate::upnp::use_room(&room, crate::upnp::choose(), state, tx)
+        }
         LinkCommand::SetPreset { device, profile } => {
             crate::remote::outputs::set_preset(&device, profile.as_deref(), tx)
         }

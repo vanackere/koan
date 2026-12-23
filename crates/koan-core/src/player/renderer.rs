@@ -2684,6 +2684,70 @@ mod tests {
         assert!(!other.actions().iter().any(|a| a == "Play"));
     }
 
+    /// Selecting either the coordinator or a follower leaves that room
+    /// playing alone.
+    #[test]
+    fn a_room_of_the_group_is_left_playing_alone() {
+        for (first, second, keep) in [
+            ("RINCON_AL1", "RINCON_AL2", "RINCON_AL1"),
+            ("RINCON_AL3", "RINCON_AL4", "RINCON_AL4"),
+        ] {
+            let (mut r, _other) = playing_group(first, second);
+            let (state, tx) = (r.player.shared_state.clone(), r.player.command_sender());
+            let done = std::thread::spawn(move || {
+                let _last = upnp::CHOOSING.lock();
+                upnp::use_room(keep, upnp::choose(), &state, &tx)
+            });
+            r.pump_until(|p| p.shared_state.renderer().is_some_and(|o| o.name == keep));
+            while !done.is_finished() {
+                r.step(Duration::from_millis(10));
+            }
+            done.join().unwrap().unwrap();
+            r.settle();
+            assert_eq!(
+                r.player.shared_state.renderer().unwrap().udn,
+                format!("uuid:{keep}_MR")
+            );
+            assert_eq!(r.state(), PlaybackState::Playing);
+            assert_eq!(upnp::sonos::players_with(keep), [keep]);
+        }
+    }
+
+    /// Selecting a room in another group removes it from that group.
+    #[test]
+    fn a_room_of_another_group_plays_here_alone() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        let other = FakeRenderer::start(WAV, true, true);
+        let (lead, follower) = (
+            r.fake.sonos("RINCON_EL1", true),
+            other.sonos("RINCON_EL2", true),
+        );
+        let member = |r: &upnp::Renderer, p: &str| (p.to_owned(), r.location.to_string());
+        let household = Arc::new(parking_lot::Mutex::new(vec![vec![
+            member(&lead, "RINCON_EL1"),
+            member(&follower, "RINCON_EL2"),
+        ]]));
+        r.fake.live_in(household.clone());
+        other.live_in(household.clone());
+        upnp::discovery::found(lead.clone());
+        upnp::sonos::resolve(lead).unwrap();
+        r.player.process_command(PlayerCommand::UseRenderer(None));
+        let (state, tx) = (r.player.shared_state.clone(), r.player.command_sender());
+        std::thread::spawn(move || {
+            let _last = upnp::CHOOSING.lock();
+            upnp::use_room("RINCON_EL2", upnp::choose(), &state, &tx)
+        })
+        .join()
+        .unwrap()
+        .unwrap();
+        r.pump_until(|p| {
+            p.shared_state
+                .renderer()
+                .is_some_and(|o| o.udn == "uuid:RINCON_EL2_MR")
+        });
+        assert_eq!(household.lock().len(), 2, "out of the other group");
+    }
+
     /// When the Sonos app removes the coordinator, the other room keeps
     /// playing the same URL and koan follows it.
     #[test]
@@ -4001,6 +4065,7 @@ mod tests {
         };
 
         send(PlayerCommand::AddToPlaylist(items));
+        let _last = upnp::CHOOSING.lock();
         upnp::connect(&udn, upnp::choose(), &tx).unwrap();
         send(PlayerCommand::Play(ids[0]));
         wait(4_000);
@@ -4023,6 +4088,7 @@ mod tests {
         upnp::disconnect(&tx);
         wait(1_000);
         let left = state.position_ms();
+        let _last = upnp::CHOOSING.lock();
         upnp::connect(&udn, upnp::choose(), &tx).unwrap();
         wait(5_000);
         let back = state.position_ms();
@@ -4126,6 +4192,7 @@ mod tests {
         let udn = renderer.udn.clone();
         upnp::discovery::remember(renderer, Duration::from_secs(60));
         let (tx, rx) = crossbeam_channel::unbounded();
+        let _alone = upnp::CHOOSING.lock();
         let first = upnp::choose();
         let _later = upnp::choose();
         // Its events go to the same channel; only the switch matters here.

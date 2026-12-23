@@ -36,6 +36,7 @@ pub struct MenuEntry {
     keys: Option<SharedString>,
     run: Option<Run>,
     stays_open: bool,
+    lit: bool,
     actions: Vec<(super::panel::ActionFace, SharedString, bool, Run)>,
 }
 
@@ -56,6 +57,7 @@ impl MenuEntry {
             keys: None,
             run: None,
             stays_open: false,
+            lit: false,
             actions: Vec::new(),
         }
     }
@@ -113,6 +115,32 @@ impl MenuEntry {
             lit,
             Rc::new(run),
         ));
+        self
+    }
+
+    /// Add a checkbox at the end of the row. The row selects the item alone.
+    /// The checkbox runs `run` to add or remove it, as `help` describes.
+    /// `ticked` shows membership. In a menu without text actions, selected
+    /// rows without a checkbox use the same column for their tick.
+    pub fn check_box(
+        mut self,
+        ticked: bool,
+        help: impl Into<SharedString>,
+        run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.actions.push((
+            super::panel::ActionFace::Box(ticked),
+            help.into(),
+            false,
+            Rc::new(run),
+        ));
+        self
+    }
+
+    /// Outline the row in the accent colour while `lit`, as for a matching
+    /// chain or a room playing in sync.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
         self
     }
 
@@ -369,6 +397,8 @@ impl Menu {
     /// detail at its widest, and its actions' slots, a glyph and "move here"
     /// among them.
     pub const PICKER_WIDTH: f32 = 470.0;
+    /// The width of a picker whose rows end in a check box (`check_box`).
+    pub const BOXES_WIDTH: f32 = Self::PICKER_WIDTH + 40.0;
 
     /// Keep the panel at least `points` wide, so it holds its size as rows
     /// come, go and change while it is open.
@@ -642,10 +672,6 @@ impl Render for Menu {
         // and words with words, each words column as wide as its widest
         // words; where there are words, a choice's tick stands in them.
         use super::panel::{ActionColumns, ActionFace, Slot};
-        let kind = |face: &ActionFace| match face {
-            ActionFace::Glyph(_) => Slot::Glyph,
-            ActionFace::Text(_) => Slot::Words,
-        };
         let items = || {
             self.entries.iter().filter_map(|entry| match entry {
                 Entry::Item(item) => Some(item),
@@ -653,7 +679,7 @@ impl Render for Menu {
             })
         };
         let mut rows: Vec<Vec<Slot>> = items()
-            .map(|item| item.actions.iter().map(|(face, ..)| kind(face)).collect())
+            .map(|item| item.actions.iter().map(|(face, ..)| face.slot()).collect())
             .collect();
         if rows.iter().flatten().any(|k| *k == Slot::Words) {
             for (row, item) in rows.iter_mut().zip(items()) {
@@ -666,7 +692,7 @@ impl Render for Menu {
             .flat_map(|item| item.actions.iter())
             .filter_map(|(face, ..)| match face {
                 ActionFace::Text(text) => Some(text.clone()),
-                ActionFace::Glyph(_) => None,
+                ActionFace::Glyph(_) | ActionFace::Box(_) => None,
             })
             .collect();
         let columns = Rc::new(ActionColumns::of(
@@ -749,7 +775,7 @@ impl Render for Menu {
                     if let Some(reach) = item.reach {
                         row = row.reach(reach);
                     }
-                    row = row.rich(item.rich);
+                    row = row.rich(item.rich).lit(item.lit);
                     if highlighted {
                         row = row.keyed_action(self.acting);
                     }
@@ -772,6 +798,9 @@ impl Render for Menu {
                             }
                             super::panel::ActionFace::Text(text) => {
                                 row.text_action(id, text.clone(), help.clone(), act)
+                            }
+                            super::panel::ActionFace::Box(ticked) => {
+                                row.check_box(id, *ticked, help.clone(), act)
                             }
                         };
                     }
@@ -1616,6 +1645,37 @@ mod tests {
         cx.run_until_parked_with_frame();
         assert!(cx.debug_bounds("menu: play").is_none(), "Escape closed it");
         assert!(bar.read_with(cx, |bar, _| bar.focused));
+    }
+
+    /// The row and its checkbox have independent actions. The arrow keys
+    /// select between them.
+    #[gpui::test]
+    fn a_rows_box_has_a_press_of_its_own(cx: &mut TestAppContext) {
+        use std::cell::RefCell;
+        cx.update(|cx| {
+            crate::theme::init(cx);
+        });
+        let ran: Rc<RefCell<Vec<&str>>> = Rc::default();
+        let mut window = cx.add_empty_window();
+        let menu = window.update(|window, cx| {
+            Menu::build(window, cx, |menu, _, _| {
+                let (row, tick) = (ran.clone(), ran.clone());
+                menu.item(
+                    MenuEntry::data("kitchen")
+                        .stays_open()
+                        .on_click(move |_, _, _| row.borrow_mut().push("row"))
+                        .check_box(false, "add", move |_, _, _| tick.borrow_mut().push("box")),
+                )
+            })
+        });
+        window.update(|window, cx| {
+            menu.update(cx, |menu, cx| {
+                menu.highlight(Some(0), cx);
+                menu.choose(0, window, cx);
+                menu.act(0, 0, window, cx);
+            })
+        });
+        assert_eq!(*ran.borrow(), ["row", "box"]);
     }
 
     fn rows(menu: Menu, names: &[&'static str]) -> Menu {

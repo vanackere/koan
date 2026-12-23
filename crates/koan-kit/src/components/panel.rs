@@ -135,6 +135,8 @@ pub struct MenuRow {
     /// place in a menu that refills: what the row is, so a row moved by a
     /// refill does not answer as if its choice had changed.
     tick_key: Option<ElementId>,
+    /// Outlined in the accent.
+    lit: bool,
     on_click: Option<Handler<ClickEvent>>,
 }
 
@@ -143,6 +145,8 @@ pub struct MenuRow {
 pub enum Slot {
     Glyph,
     Words,
+    /// An independent checkbox or a selection tick.
+    Box,
 }
 
 /// The columns at the ends of a menu's rows, last at the end: as many as
@@ -181,6 +185,14 @@ impl ActionColumns {
             merged
         });
         Self { kinds, words }
+    }
+
+    /// Use the text column for selection ticks, then the checkbox column
+    /// if the menu has no text actions.
+    pub fn tick(&self) -> Option<Slot> {
+        [Slot::Words, Slot::Box]
+            .into_iter()
+            .find(|slot| self.kinds.contains(slot))
     }
 
     /// The column each of `row`'s actions stands in: from the last, each in
@@ -228,6 +240,7 @@ impl MenuRow {
             keys: None,
             keyed: None,
             tick_key: None,
+            lit: false,
             on_click: None,
         }
     }
@@ -279,6 +292,33 @@ impl MenuRow {
             keyed: false,
             run: Arc::new(run),
         })
+    }
+
+    /// Add a checkbox at the end of the row. The row selects the item alone.
+    /// The checkbox runs `run` to add or remove it. `id` identifies the
+    /// control, `ticked` shows membership and `help` names it for screen readers.
+    pub fn check_box(
+        self,
+        id: impl Into<ElementId>,
+        ticked: bool,
+        help: impl Into<SharedString>,
+        run: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.act(MenuAction {
+            id: id.into(),
+            face: ActionFace::Box(ticked),
+            help: help.into(),
+            lit: false,
+            keyed: false,
+            run: Arc::new(run),
+        })
+    }
+
+    /// Outline the row in the accent colour while `lit`, as for a matching
+    /// chain or a room playing in sync.
+    pub fn lit(mut self, lit: bool) -> Self {
+        self.lit = lit;
+        self
     }
 
     fn act(mut self, action: MenuAction) -> Self {
@@ -427,6 +467,19 @@ pub(crate) struct MenuAction {
 pub enum ActionFace {
     Glyph(Icon),
     Text(SharedString),
+    /// A check box, ticked or not.
+    Box(bool),
+}
+
+impl ActionFace {
+    /// The column type for this action.
+    pub fn slot(&self) -> Slot {
+        match self {
+            Self::Glyph(_) => Slot::Glyph,
+            Self::Text(_) => Slot::Words,
+            Self::Box(_) => Slot::Box,
+        }
+    }
 }
 
 impl MenuAction {
@@ -452,9 +505,22 @@ impl RenderOnce for MenuAction {
         // holds what is seen ("move here") as well as what it does.
         let name: SharedString = match &self.face {
             ActionFace::Text(text) => format!("{text}: {}", self.help).into(),
-            ActionFace::Glyph(_) => self.help.clone(),
+            ActionFace::Glyph(_) | ActionFace::Box(_) => self.help.clone(),
         };
-        super::accessible(div().id(self.id), gpui::Role::Button, Some(name))
+        let ticked = match self.face {
+            ActionFace::Box(ticked) => Some(ticked),
+            _ => None,
+        };
+        let role = if ticked.is_some() {
+            gpui::Role::CheckBox
+        } else {
+            gpui::Role::Button
+        };
+        let tick = super::child(&self.id, "box");
+        super::accessible(div().id(self.id), role, Some(name))
+            .when_some(ticked, |button, ticked| {
+                button.aria_toggled(super::toggled(ticked))
+            })
             .flex()
             .items_center()
             .justify_center()
@@ -479,6 +545,9 @@ impl RenderOnce for MenuAction {
                         .text_color(color)
                         .whitespace_nowrap()
                         .child(text),
+                    ActionFace::Box(ticked) => button
+                        .w(look.spaced(MenuAction::SLOT))
+                        .child(super::CheckBox::new(tick, ticked)),
                 }
             })
             .tooltip(move |window, cx| super::Tooltip::view(help.clone(), window, cx))
@@ -587,7 +656,11 @@ impl RenderOnce for MenuRow {
         // to, so the two never meet. Beside glyphs every row may carry, it
         // keeps its own column.
         let columns = self.columns.clone().unwrap_or_default();
-        let shares = columns.kinds.contains(&Slot::Words);
+        let shares = columns.tick();
+        let boxed = self
+            .trailing
+            .iter()
+            .any(|action| matches!(action.face, ActionFace::Box(_)));
         let keyed = self.keyed;
         // A disabled row with actions is still reached by the arrows, and
         // lit where they are.
@@ -597,7 +670,7 @@ impl RenderOnce for MenuRow {
             .iter()
             .filter_map(|action| match &action.face {
                 ActionFace::Text(text) => Some(text.clone()),
-                ActionFace::Glyph(_) => None,
+                ActionFace::Glyph(_) | ActionFace::Box(_) => None,
             })
             .collect();
         let mut filled: Vec<(Slot, Option<AnyElement>)> = self
@@ -606,11 +679,7 @@ impl RenderOnce for MenuRow {
             .enumerate()
             .map(|(i, mut action)| {
                 action.keyed = keyed == Some(i);
-                let kind = match action.face {
-                    ActionFace::Glyph(_) => Slot::Glyph,
-                    ActionFace::Text(_) => Slot::Words,
-                };
-                (kind, Some(action.into_any_element()))
+                (action.face.slot(), Some(action.into_any_element()))
             })
             .collect();
         // A disabled choice still says it is the choice, quietly: muted, as
@@ -620,9 +689,10 @@ impl RenderOnce for MenuRow {
         } else {
             accent
         };
-        if shares && self.checked == Some(true) {
+        // A row with a checkbox needs no separate tick.
+        if let Some(slot) = shares.filter(|_| self.checked == Some(true) && !boxed) {
             filled.push((
-                Slot::Words,
+                slot,
                 Some(
                     KoanIcon::new(Icon::Check)
                         .points(tick)
@@ -747,7 +817,7 @@ impl RenderOnce for MenuRow {
                     .flex()
                     .justify_center()
                     .w(match kind {
-                        Slot::Glyph => look.spaced(MenuAction::SLOT),
+                        Slot::Glyph | Slot::Box => look.spaced(MenuAction::SLOT),
                         Slot::Words => columns.words,
                     })
                     .children(content)
@@ -763,7 +833,7 @@ impl RenderOnce for MenuRow {
             // The tick at the row's end, after `m`, as the Mac's menus put
             // it; its room is kept on every row of a set of choices. In a
             // menu with slots it is in the last of them instead.
-            .children(self.checked.filter(|_| !shares).map(|checked| {
+            .children(self.checked.filter(|_| shares.is_none()).map(|checked| {
                 let side = gpui::px(crate::theme::icons::side(tick));
                 let drawing = tick_answers.as_ref().is_some_and(|a| a.glyph_live(cx));
                 let drawn = tick_answers
@@ -779,6 +849,16 @@ impl RenderOnce for MenuRow {
                     })
                     .children(drawn)
             }))
+            .when(self.lit, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .rounded(look.spaced(ROW_RADIUS))
+                        .border(look.hairline)
+                        .border_color(accent),
+                )
+            })
             .when(self.opens, |row| {
                 row.child(
                     div()

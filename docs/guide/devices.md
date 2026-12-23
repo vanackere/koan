@@ -357,11 +357,15 @@ Security → Local Network and turn kōan on. The desktop app says so in its out
 
 ### Sonos
 
-Output lists Sonos speakers by room, with one entry per group, such as
-`Kitchen + Bathroom`. A stereo pair or home theatre counts as one room. The
-volume slider controls the whole group. On the desktop, each room of a group
-also has its own slider. To add or remove a room, choose it under the active
-group. The music continues in the other rooms.
+On the desktop, Output lists each Sonos room once. A stereo pair or home
+theatre counts as one room. Press a room to play there alone.
+
+With a Sonos output selected, tick another room's box to add it or untick
+one to remove it. The remaining rooms keep playing. kōan outlines rooms
+playing together and marks them "in sync". Each has its own volume slider.
+The slider under All rooms sets the group volume.
+
+Other apps list one entry per group, such as `Kitchen + Bathroom`.
 
 - **Stereo files up to 48 kHz and 24 bits** play unchanged in FLAC, ALAC,
   AAC, MP3 and Ogg Vorbis. WAV, AIFF and all S1 playback stop at 16 bits.

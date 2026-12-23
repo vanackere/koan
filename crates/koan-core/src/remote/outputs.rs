@@ -427,6 +427,9 @@ mod tests {
                 room: "RINCON_B".into(),
                 join: true,
             },
+            LinkCommand::UseRoom {
+                room: "RINCON_B".into(),
+            },
         ] {
             assert!(!cmd.allowed_nearby(), "{cmd:?}");
         }

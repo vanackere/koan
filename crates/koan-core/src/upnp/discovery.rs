@@ -489,6 +489,17 @@ pub(crate) fn on_gone(udn: &str, f: impl Fn() + Send + 'static) -> u64 {
     id
 }
 
+/// The renderer of the Sonos player `player`, if it has been found.
+pub(super) fn sonos_player(player: &str) -> Option<Renderer> {
+    with(|s| {
+        s.renderers
+            .values()
+            .map(|k| &k.renderer)
+            .find(|r| r.sonos.as_ref().is_some_and(|s| s.player == player))
+            .cloned()
+    })
+}
+
 /// Mark the Sonos player `player` as free after it left its group. Leaving
 /// stops the player. Until then, it reported the state of the group.
 pub(crate) fn left_group(player: &str) {

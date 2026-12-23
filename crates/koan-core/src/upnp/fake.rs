@@ -233,6 +233,16 @@ impl FakeRenderer {
         self.state.lock().transport = "STOPPED";
     }
 
+    /// Make `lead` the group's coordinator.
+    fn hand_over(&self, lead: &str) {
+        let household = self.household.lock().clone().expect("a household");
+        for group in household.lock().iter_mut() {
+            if let Some(at) = group.iter().position(|(p, _)| p == lead) {
+                group.swap(0, at);
+            }
+        }
+    }
+
     /// Simulate removing this speaker in the Sonos app. If it led the
     /// group, `other` takes over at the same URI and position.
     pub fn taken_out(&self, other: &Self) {
@@ -560,6 +570,14 @@ impl FakeRenderer {
             ],
             "BecomeCoordinatorOfStandaloneGroup" => {
                 drop(s);
+                self.move_to(None);
+                self.notify_transport();
+                s = self.state.lock();
+                vec![]
+            }
+            "DelegateGroupCoordinationTo" => {
+                drop(s);
+                self.hand_over(&get("NewCoordinator"));
                 self.move_to(None);
                 self.notify_transport();
                 s = self.state.lock();

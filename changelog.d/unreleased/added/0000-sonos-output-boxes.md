@@ -1,0 +1,1 @@
+- **The desktop's Output menu lists each Sonos room once.** Press a room to play there alone. Tick its box to add it to the group or untick it to remove it. kōan outlines rooms playing together and marks them "in sync".

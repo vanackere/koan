@@ -85,10 +85,16 @@ pub fn open(
 /// dropped, so the last one picked is where the music goes.
 static CHOICE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Tests hold this lock so that no other test changes the output meanwhile.
+#[cfg(test)]
+pub(crate) static CHOOSING: parking_lot::ReentrantMutex<()> = parking_lot::ReentrantMutex::new(());
+
 /// Record a choice of output, made now, and return its place. Called when the
 /// choice is made, before any work towards it: every output change (a
 /// renderer, a local device, the system default) takes one.
 pub fn choose() -> u64 {
+    #[cfg(test)]
+    let _alone = CHOOSING.lock();
     CHOICE.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1
 }
 
@@ -119,6 +125,10 @@ pub fn connect(
         .map_err(|_| "The player has stopped.".to_string())
 }
 
+/// Held while kōan changes a Sonos group. Two changes at the same time would
+/// conflict, because each would start from a group that the other is changing.
+static GROUPING: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 /// Have Sonos room `room` join or leave the group of renderer `udn`. If the
 /// coordinator leaves the active group, the remaining rooms continue from
 /// the current position. This blocks like `connect` and waits for the
@@ -130,12 +140,55 @@ pub fn group_room(
     state: &crate::player::state::SharedPlayerState,
     player: &crossbeam_channel::Sender<crate::player::commands::PlayerCommand>,
 ) -> Result<(), String> {
-    use crate::player::commands::PlayerCommand;
+    let _one = GROUPING.lock();
     let renderer = discovery::find(udn)
         .ok_or_else(|| "That renderer is no longer on the network.".to_string())?;
     if state.renderer().is_none_or(|r| r.udn != udn) {
         return sonos::regroup(&renderer, room, join).map(|_| ());
     }
+    regroup(udn, player, || sonos::regroup(&renderer, room, join))
+}
+
+/// Select Sonos room `room` alone. If its group is the active output,
+/// remove the other rooms and carry playback over. Otherwise detach `room`
+/// from its group and connect to it. `choice` comes from `choose`, as for
+/// `connect`. This blocks like `group_room`.
+pub fn use_room(
+    room: &str,
+    choice: u64,
+    state: &crate::player::state::SharedPlayerState,
+    player: &crossbeam_channel::Sender<crate::player::commands::PlayerCommand>,
+) -> Result<(), String> {
+    let _one = GROUPING.lock();
+    if CHOICE.load(std::sync::atomic::Ordering::Acquire) != choice {
+        log::info!("sonos: a later choice of output came while waiting");
+        return Ok(());
+    }
+    let speaker = sonos::room(room)?;
+    let with = sonos::players_with(room);
+    let playing = state
+        .renderer()
+        .and_then(|r| discovery::find(&r.udn))
+        .filter(|r| r.sonos.as_ref().is_some_and(|s| with.contains(&s.player)));
+    match playing {
+        Some(_) if with.len() < 2 => Ok(()),
+        Some(lead) => regroup(&lead.udn, player, || sonos::alone(&lead, room)),
+        None => {
+            if with.len() > 1 {
+                sonos::regroup(&speaker, room, false)?;
+            }
+            connect(&speaker.udn, choice, player)
+        }
+    }
+}
+
+/// Run `change` on the active group led by renderer `udn`.
+fn regroup(
+    udn: &str,
+    player: &crossbeam_channel::Sender<crate::player::commands::PlayerCommand>,
+    change: impl FnOnce() -> Result<sonos::Regrouped, String>,
+) -> Result<(), String> {
+    use crate::player::commands::PlayerCommand;
     // Tell the player before and after the change. A coordinator stops when it
     // leaves its group, and the player must not take this for a stop by the
     // listener. The player also records a pause or an output change made
@@ -146,7 +199,7 @@ pub fn group_room(
             .map_err(|_| "The player has stopped.".to_string())
     };
     tell(PlayerCommand::Regrouping(udn.to_owned()))?;
-    let done = sonos::regroup(&renderer, room, join).and_then(|now| {
+    let done = change().and_then(|now| {
         let connection = now.lead.map(|lead| open(lead, player)).transpose()?;
         Ok((now.name, connection.map(Box::new)))
     });
