@@ -200,6 +200,12 @@ impl Addresses {
         Address::Pending
     }
 
+    /// Allow new lookups immediately, even during the pause that follows a
+    /// failed lookup.
+    pub fn stop_resting(&self) {
+        self.asked.lock().resting = None;
+    }
+
     /// Queue revocation when the renderer drops `url`.
     pub fn end(&self, url: String) {
         // The share expires on its own if the queue is full or has no worker.
