@@ -93,12 +93,13 @@ class PlayerModel(private val mirror: EngineMirror) {
 
     fun previous() = mirror.launch { previous() }
 
-    /** `sent` runs once the command has been sent, or has failed to be. */
-    fun seek(positionMs: Long, sent: () -> Unit = {}) = mirror.launch {
+    /** `failed` runs if the command could not be sent. */
+    fun seek(positionMs: Long, failed: () -> Unit = {}) = mirror.launch {
         try {
             seek(positionMs.coerceAtLeast(0).toULong())
-        } finally {
-            sent()
+        } catch (e: Exception) {
+            failed()
+            throw e
         }
     }
 

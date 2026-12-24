@@ -1,5 +1,6 @@
 package cc.blit.koan.ui.nowplaying
 
+import cc.blit.koan.engine.Playhead
 import cc.blit.koan.ffi.DspInfo
 import cc.blit.koan.ffi.LyricLine
 import cc.blit.koan.ffi.RepeatMode
@@ -45,6 +46,15 @@ class NowPlayingTest {
         assertEquals(-1, lineAt(lines, 0.5))
         assertEquals(1, lineAt(lines, 5.0))
         assertEquals(2, lineAt(lines, 60.0))
+    }
+
+    /** Only a report made after the seek, near the target, moves the thumb. */
+    @Test
+    fun aControlledDeviceAnswersASeekWithItsPosition() {
+        fun report(positionMs: Long, atMs: Long) = Playhead(positionMs, 0, true, atMs)
+        assertEquals(false, reachesSeek(report(60_000, 900), 60_000, 1_000))
+        assertEquals(false, reachesSeek(report(12_000, 1_100), 60_000, 1_000))
+        assertEquals(true, reachesSeek(report(60_400, 1_400), 60_000, 1_000))
     }
 
     @Test

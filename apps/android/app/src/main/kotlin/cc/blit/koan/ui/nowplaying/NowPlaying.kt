@@ -1,5 +1,6 @@
 package cc.blit.koan.ui.nowplaying
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -312,12 +313,23 @@ private fun Modifier.link(enabled: Boolean, label: String? = null, onClick: () -
     if (enabled) clickable(interactionSource = null, indication = null, onClickLabel = label, role = Role.Button, onClick = onClick) else this
 
 /**
- * A thumb let go. On this device `after` is the seek count it waits past;
- * while another device is controlled, whose reports answer no seek, `after`
- * is null and it stands only until the command is sent. `release` tells a
- * late send from a later release.
+ * A thumb let go. On this device `after` is the seek count it waits past.
+ * While another device is controlled, `after` is null, because the reports of
+ * that device carry no seek count: the thumb waits for a report that
+ * `reachesSeek` accepts, for `REPORT_PATIENCE_MS` at most. `release` tells a
+ * late failure from a later release.
  */
-private data class LetGo(val share: Float, val after: Long?, val release: Int)
+private data class LetGo(val share: Float, val after: Long?, val release: Int, val targetMs: Long, val atMs: Long)
+
+/** How long the thumb waits for the controlled device to report the new position. */
+private const val REPORT_PATIENCE_MS = 5_000L
+
+/** How far from the seek target a report may be. The music plays on while the report travels. */
+private const val REPORT_SLACK_MS = 3_000L
+
+/** Whether `playhead` was reported after the seek to `targetMs` was asked for at `askedAtMs`, and is near `targetMs`. */
+internal fun reachesSeek(playhead: Playhead, targetMs: Long, askedAtMs: Long) =
+    playhead.atMs >= askedAtMs && Math.abs(playhead.positionMs - targetMs) <= REPORT_SLACK_MS
 
 /**
  * The seek bar. Counts on from the engine's playhead anchor and predicts
@@ -325,7 +337,9 @@ private data class LetGo(val share: Float, val after: Long?, val release: Int)
  * engine answers the seek: the first playhead whose `seek` count is past the
  * one it waits for, wherever that put the playhead. A playhead from before
  * the seek leaves it standing. A second release before the first is answered
- * waits past the first's answer.
+ * waits past the first's answer. While another device is controlled, the thumb
+ * stands until that device reports a position near the target. Without that
+ * wait, the bar would show the old position until the report arrives.
  */
 @Composable
 private fun SeekBar(now: NowPlaying?) {
@@ -340,7 +354,17 @@ private fun SeekBar(now: NowPlaying?) {
     var releases by remember { mutableIntStateOf(0) }
     LaunchedEffect(playhead) {
         if (waiting?.let { playhead.seek > it } == true) waiting = null
-        if (letGo?.after?.let { playhead.seek > it } == true) letGo = null
+        letGo?.let {
+            val answered = if (it.after != null) playhead.seek > it.after else reachesSeek(playhead, it.targetMs, it.atMs)
+            if (answered) letGo = null
+        }
+    }
+    // The controlled device may refuse the seek or stop reporting.
+    LaunchedEffect(letGo) {
+        if (letGo != null && letGo?.after == null) {
+            delay(REPORT_PATIENCE_MS)
+            letGo = null
+        }
     }
     // A thumb let go for one device is not held on another.
     LaunchedEffect(target) {
@@ -361,10 +385,10 @@ private fun SeekBar(now: NowPlaying?) {
                 if (target == null) {
                     val after = waiting?.let { maxOf(playhead.seek, it + 1) } ?: playhead.seek
                     waiting = after
-                    letGo = LetGo(share, after, release)
+                    letGo = LetGo(share, after, release, ms, SystemClock.elapsedRealtime())
                     app.player.seek(ms)
                 } else {
-                    letGo = LetGo(share, null, release)
+                    letGo = LetGo(share, null, release, ms, SystemClock.elapsedRealtime())
                     app.player.seek(ms) { if (letGo?.release == release) letGo = null }
                 }
             }

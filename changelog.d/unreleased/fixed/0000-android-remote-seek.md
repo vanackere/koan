@@ -1,0 +1,1 @@
+- **The seek bar no longer jumps back while an Android phone controls another device.** The bar showed the old position until the other device reported the new one.
