@@ -1709,6 +1709,9 @@ impl Player {
                     self.renderer_released();
                     if let Some(problem) = problem {
                         log::warn!("upnp: {problem}");
+                        if let Some(link) = &self.renderer {
+                            link.session.retry_server();
+                        }
                         self.shared_state
                             .update_renderer(|o| o.problem = Some(problem));
                     }
@@ -2130,6 +2133,38 @@ mod tests {
         assert_eq!(server.offered.lock().len(), 1, "not asked again");
         r.pump_until(|p| p.shared_state.playhead_moving());
         assert!(r.link().session.unreached("").is_none(), "it came for it");
+    }
+
+    /// The speaker fails to play from the server, for example while the server
+    /// restarts, and a firewall blocks it from this device. The next play
+    /// command requests the track from the server again.
+    #[test]
+    fn a_speaker_blocked_from_this_device_returns_to_the_server() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        r.fake.cut_off.store(true, Ordering::Relaxed);
+        let server = connect_sonos(&mut r, "RINCON_RESTARTED");
+        r.fake.silent.store(true, Ordering::Relaxed);
+        r.player.process_command(PlayerCommand::Play(r.ids[0]));
+        r.await_count("Play", 1);
+        r.past_grace();
+        r.link().session.look();
+        r.await_count("Play", 2);
+        r.past_grace();
+        r.link().session.look();
+        r.pump_until(|p| {
+            p.shared_state
+                .renderer()
+                .is_some_and(|o| o.problem.is_some())
+        });
+        assert_eq!(server.offered.lock().len(), 1);
+
+        r.fake.silent.store(false, Ordering::Relaxed);
+        r.player.process_command(PlayerCommand::Resume);
+        r.await_count("Play", 3);
+        r.pump_until(|p| p.shared_state.playhead_moving());
+        let offered = server.offered.lock().clone();
+        assert_eq!(offered.len(), 2, "kōan requested a second share");
+        assert_eq!(r.fake.state.lock().uri, offered[1]);
     }
 
     /// The next track can fail even if the first played.

@@ -176,7 +176,8 @@ pub struct Session {
     addresses: Addresses,
     /// Server URLs the renderer may still play.
     at_server: Mutex<Vec<String>>,
-    /// A server playback failure switches the session to local files.
+    /// Set when the renderer fails to play from the server. While it is set, the
+    /// session serves local files. `retry_server` clears it.
     server_failed: AtomicBool,
     stop: Sender<()>,
     gone: u64,
@@ -429,14 +430,27 @@ impl Session {
         !self.at_server.lock().is_empty()
     }
 
-    /// Serve local files for the rest of the session after the renderer
-    /// fails to play from the server.
+    /// Serve local files after the renderer fails to play from the server.
+    /// `retry_server` ends this.
     pub fn give_up_on_server(&self) {
         log::info!(
             "upnp: {} could not play from the server. Serving local files",
             self.shared.renderer.name
         );
         self.server_failed.store(true, Ordering::Release);
+    }
+
+    /// Request the next track from the server again. Called when the renderer
+    /// cannot fetch local files from this device either. Without this call,
+    /// playback would stay blocked until the session closes.
+    pub fn retry_server(&self) {
+        if self.server_failed.swap(false, Ordering::AcqRel) {
+            log::info!(
+                "upnp: {} cannot fetch local files either. The next track will come from the server",
+                self.shared.renderer.name
+            );
+        }
+        self.addresses.stop_resting();
     }
 
     /// Revoke the server URLs that are not in `tokens`.
