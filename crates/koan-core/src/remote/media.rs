@@ -15,8 +15,8 @@ use parking_lot::Mutex;
 
 use crate::db::{pool, queries};
 use crate::helpers;
-use crate::remote::client::SubsonicShare;
-use crate::remote::profile;
+use crate::remote::client::{SubsonicAuth, SubsonicShare};
+use crate::remote::profile::{self, ServerProfile};
 
 /// How long to wait for the server before using the local file. A longer wait
 /// delays the start of playback.
@@ -71,10 +71,13 @@ pub struct Server;
 
 impl Source for Server {
     fn offer(&self, track: i64) -> Result<Option<Offer>, String> {
-        if !profile::current().is_some_and(|p| p.offers(profile::UNLISTED_SHARES)) {
+        if helpers::server_cut_off() || crate::remote::offline::active() {
             return Ok(None);
         }
-        if helpers::server_cut_off() || crate::remote::offline::active() {
+        let Some(client) = helpers::subsonic_client(&crate::config::Config::cached()) else {
+            return Ok(None);
+        };
+        if !profile_of(client.auth())?.offers(profile::UNLISTED_SHARES) {
             return Ok(None);
         }
         let row = {
@@ -84,9 +87,6 @@ impl Source for Server {
         // Prefer this device's own file. The server's copy may use a sample
         // rate the speaker cannot play. A download matches the server's copy.
         let Some(remote) = row.filter(|r| r.path.is_none()).and_then(|r| r.remote_id) else {
-            return Ok(None);
-        };
-        let Some(client) = helpers::subsonic_client(&crate::config::Config::cached()) else {
             return Ok(None);
         };
         let share = match client.create_unlisted_share(&remote) {
@@ -110,6 +110,29 @@ impl Source for Server {
         };
         client.end_unlisted_share(id).map_err(|e| e.to_string())
     }
+}
+
+/// Returns the profile of the server, which lists the extensions it offers.
+/// Playback can resume before kōan has fetched this profile. In that case,
+/// fetch the profile here and wait for `PATIENCE` at most.
+fn profile_of(auth: &SubsonicAuth) -> Result<ServerProfile, String> {
+    if let Some(known) = profile::probed(auth) {
+        return Ok(known);
+    }
+    let (tx, answer) = crossbeam_channel::bounded(1);
+    let auth = auth.clone();
+    std::thread::Builder::new()
+        .name("koan-media-profile".into())
+        .spawn(move || {
+            // Sending fails if `profile_of` has stopped waiting. Ignore it.
+            let _ = tx.send(profile::for_auth(&auth));
+        })
+        .map_err(|e| e.to_string())?;
+    answer
+        .recv_timeout(PATIENCE)
+        .ok()
+        .flatten()
+        .ok_or_else(|| "could not fetch the list of extensions from the server".into())
 }
 
 /// Build the track and cover URLs from the server's share URL.
@@ -404,6 +427,27 @@ mod tests {
     /// A port where no server listens. A port that the test opens and closes
     /// would not be safe: another test could take it.
     const NOBODY: u16 = 1;
+
+    #[test]
+    fn a_server_not_asked_yet_is_asked_what_it_offers() {
+        let _guard = crate::config::tests::PERSIST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (url, asked) = profile::tests::unread_list("koan", 200);
+        let client = crate::remote::client::SubsonicClient::new(&url, "u", "p");
+        assert!(profile::probed(client.auth()).is_none());
+        let profile = profile_of(client.auth()).unwrap();
+        assert_eq!(profile.kind.as_deref(), Some("koan"));
+        assert!(asked.load(Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn a_server_that_does_not_answer_is_an_error() {
+        crate::config::isolate_config_for_tests();
+        let url = format!("http://127.0.0.1:{NOBODY}");
+        let client = crate::remote::client::SubsonicClient::new(&url, "u", "p");
+        assert!(profile_of(client.auth()).is_err());
+    }
 
     #[test]
     fn asking_waits_on_nothing_and_each_track_is_asked_for_once() {
