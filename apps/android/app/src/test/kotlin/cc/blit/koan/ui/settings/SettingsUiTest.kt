@@ -77,4 +77,27 @@ class SettingsUiTest {
         compose.onNodeWithText("fade on pause").performClick()
         assertEquals(true, on)
     }
+
+    @Test
+    fun theOpusBitrateIsOfferedOnceOpusIsChosen() {
+        var now = settings()
+        compose.setContent {
+            var shown by remember { mutableStateOf(now) }
+            KoanTheme {
+                LazyColumn {
+                    streamingQuality(shown) { change ->
+                        shown = change(shown)
+                        now = shown
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("opus bitrate").assertDoesNotExist()
+        compose.onNodeWithText("original").performClick()
+        compose.onNodeWithText("opus on mobile data").performClick()
+        assertEquals("auto", now.streamingQuality)
+        compose.onNodeWithText("160 kbps").performClick()
+        compose.onNodeWithText("96 kbps").performClick()
+        assertEquals(96u, now.opusKbps)
+    }
 }

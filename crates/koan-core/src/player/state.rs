@@ -1914,11 +1914,9 @@ impl SharedPlayerState {
         // A download gone from disk is not decoded (it would fail and be
         // skipped) but fetched again: the decoder stops at it, as at any
         // track not here yet, and the advance plays it once it lands.
-        if step
-            .chosen
-            .as_ref()
-            .is_some_and(|(_, path)| self.refetch_if_lost(path))
-        {
+        if step.chosen.as_ref().is_some_and(|(id, path)| {
+            self.refetch_for_renderer(*id, path) || self.refetch_if_lost(path)
+        }) {
             step.chosen = None;
         }
         Some(step)
@@ -2191,6 +2189,9 @@ impl SharedPlayerState {
         let PlaybackSource::Ready(path) = &source else {
             return Some(source);
         };
+        if self.refetch_for_renderer(id, path) {
+            return None;
+        }
         if self.refetch_if_lost(path) {
             log::warn!(
                 "queue item {id:?}'s file {} is gone; fetching it again",
@@ -2199,6 +2200,17 @@ impl SharedPlayerState {
             return None;
         }
         Some(source)
+    }
+
+    /// If a renderer is active and `path` is an Opus copy, reset item `id`
+    /// to `Pending` so the queue fetches the original. Many renderers,
+    /// including Sonos speakers, cannot play Opus.
+    fn refetch_for_renderer(&self, id: QueueItemId, path: &std::path::Path) -> bool {
+        if self.renderer.read().is_none() || !crate::remote::opus_copies::is_copy(path) {
+            return false;
+        }
+        self.update_item_state(id, ItemState::Pending);
+        true
     }
 
     /// Whether `path`, a queue item's, names a download that is no longer on

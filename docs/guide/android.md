@@ -40,6 +40,11 @@ has its button: cancel, retry or remove. **Settings → Storage → Download
 ahead** sets how much of the queue is fetched before it is played, from the
 playing track alone to the whole queue.
 
+To use less mobile data, choose **Opus on mobile data** under Settings →
+Storage → **Streaming quality**. The app can then stream Opus copies of
+lossless tracks. See
+[Cache management](../recipes/cache-management.md#opus-copies-on-mobile-data).
+
 ## Installing the APK
 
 Until kōan is on Google Play, the app is installed from an APK. Each release

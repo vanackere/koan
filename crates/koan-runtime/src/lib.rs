@@ -2138,6 +2138,13 @@ impl KoanEngine {
         koan_core::remote::covers::set_constrained(constrained);
     }
 
+    /// Report whether the current network is metered, as mobile data often
+    /// is. With `streaming_quality` set to `auto`, the player prefers Opus
+    /// copies on metered networks.
+    pub fn set_network_metered(&self, metered: bool) {
+        koan_core::remote::opus_copies::set_metered(metered);
+    }
+
     /// Stop fetching covers ahead, keeping what was fetched, until the
     /// setting is turned on again or the app starts again.
     pub fn stop_cover_preload(&self) {
@@ -8604,6 +8611,12 @@ fn read_settings(db: Option<&koan_core::db::connection::Database>) -> Settings {
         download_workers: cfg.remote.download_workers as u32,
         cache_limit: cfg.remote.cache_limit.clone().unwrap_or_default(),
         download_ahead: cfg.remote.download_ahead,
+        streaming_quality: match cfg.remote.streaming_quality {
+            config::StreamingQuality::Original => "original".into(),
+            config::StreamingQuality::Auto => "auto".into(),
+            config::StreamingQuality::Opus => "opus".into(),
+        },
+        opus_kbps: cfg.remote.opus_kbps,
         cache_dir: cache_dir.to_string_lossy().into_owned(),
         cache_bytes,
         auto_sync: cfg.remote.auto_sync,
@@ -8680,6 +8693,16 @@ fn write_settings(read: Option<&Settings>, s: &Settings) -> Result<(), KoanError
         }
         if edited!(download_ahead) {
             cfg.remote.download_ahead = s.download_ahead;
+        }
+        if edited!(streaming_quality) {
+            cfg.remote.streaming_quality = match s.streaming_quality.as_str() {
+                "auto" => config::StreamingQuality::Auto,
+                "opus" => config::StreamingQuality::Opus,
+                _ => config::StreamingQuality::Original,
+            };
+        }
+        if edited!(opus_kbps) {
+            cfg.remote.opus_kbps = s.opus_kbps;
         }
         if edited!(auto_sync) {
             cfg.remote.auto_sync = s.auto_sync;
@@ -8762,6 +8785,9 @@ fn write_settings(read: Option<&Settings>, s: &Settings) -> Result<(), KoanError
     ) != window_before
     {
         koan_core::remote::queue::cache_limit_changed();
+    }
+    if after.remote.streaming_quality != before.remote.streaming_quality {
+        koan_core::remote::queue::quality_changed();
     }
     Ok(())
 }

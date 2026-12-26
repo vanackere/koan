@@ -395,6 +395,30 @@ pub enum ReplayGainMode {
     Album,
 }
 
+/// What to fetch from the server for a track that is about to play.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamingQuality {
+    /// The file as the server has it.
+    #[default]
+    Original,
+    /// An Opus copy on metered networks such as mobile data, and the
+    /// original on unmetered networks.
+    Auto,
+    /// An Opus copy on every network.
+    Opus,
+}
+
+/// Default bitrate for Opus copies, in kbps.
+pub const OPUS_KBPS_DEFAULT: u32 = 160;
+
+/// Range of bitrates the client can request for Opus copies, in kbps.
+pub const OPUS_KBPS_RANGE: std::ops::RangeInclusive<u32> = 32..=256;
+
+/// Default Opus cache limit in bytes. At the default bitrate, the cache
+/// holds about 28 hours of music.
+pub const OPUS_CACHE_LIMIT_DEFAULT: u64 = 2_000_000_000;
+
 /// How far past the playing track downloads reach while `download_ahead` is
 /// unset. A queue holding a whole library would otherwise fetch the whole
 /// library; the window moves with the cursor, so a longer queue is still
@@ -448,6 +472,17 @@ pub struct RemoteConfig {
     /// download; 1 is the least that keeps gapless playback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub download_ahead: Option<u32>,
+    /// Whether to stream the original or an Opus copy encoded by the server.
+    /// Offline downloads always use the original.
+    pub streaming_quality: StreamingQuality,
+    /// Bitrate in kbps for new Opus copies. Cached copies keep their bitrate.
+    pub opus_kbps: u32,
+    /// The room Opus copies may take, such as "500MB". They are kept apart
+    /// from downloads and do not count against `cache_limit`, except that a
+    /// `cache_limit` of "0" keeps none of them once played. None allows
+    /// [`OPUS_CACHE_LIMIT_DEFAULT`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opus_cache_limit: Option<String>,
     /// Sync the library from the server on startup, and on a timer for a server
     /// that cannot say when it changes; a koan server tells its apps itself.
     ///
@@ -572,6 +607,9 @@ impl Default for RemoteConfig {
             download_workers: 5,
             cache_limit: None,
             download_ahead: None,
+            streaming_quality: StreamingQuality::default(),
+            opus_kbps: OPUS_KBPS_DEFAULT,
+            opus_cache_limit: None,
             auto_sync: true,
             auto_sync_interval_mins: 60,
             play_queue: false,
@@ -1649,6 +1687,9 @@ pub fn layer_of(path: &str) -> Layer {
         | "remote.cache_dir"
         | "remote.cache_limit"
         | "remote.download_ahead"
+        | "remote.streaming_quality"
+        | "remote.opus_kbps"
+        | "remote.opus_cache_limit"
         // Whether this device follows the account's saved play queue.
         | "remote.play_queue"
         // What this device keeps of the server's covers.

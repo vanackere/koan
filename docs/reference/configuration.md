@@ -31,7 +31,7 @@ Three kinds of setting are machine-scoped and always land in
 | Kind | Settings |
 |------|----------|
 | Secrets | `remote.password/api_key/device_key`, `subsonic.password`, `auth.refresh_token`, `lastfm.api_key`, `lastfm.secret`, `metamuse.key` |
-| This machine's paths, disk, hardware and account | `library.folders`, `remote.enabled/url/username/server_url`, `remote.cache_dir`, `remote.cache_limit`, `remote.download_ahead`, `remote.play_queue`, `server.url`, `auth.server`, `metamuse.url`, `playback.output_device/renderer/renderer_name/renderers/muted/rate_switch_lead_in_ms`, `subsonic.enabled/port/username/transcode/ffmpeg`, `devices.nearby/discoverable/port/addresses/nearby_control/refused/keep_running/menu_bar_title`, `updates.auto/channel`, `appearance.text_size`, everything under `dsp` |
+| This machine's paths, disk, hardware and account | `library.folders`, `remote.enabled/url/username/server_url`, `remote.cache_dir`, `remote.cache_limit`, `remote.download_ahead`, `remote.streaming_quality/opus_kbps/opus_cache_limit`, `remote.play_queue`, `server.url`, `auth.server`, `metamuse.url`, `playback.output_device/renderer/renderer_name/renderers/muted/rate_switch_lead_in_ms`, `subsonic.enabled/port/username/transcode/ffmpeg`, `devices.nearby/discoverable/port/addresses/nearby_control/refused/keep_running/menu_bar_title`, `updates.auto/channel`, `appearance.text_size`, everything under `dsp` |
 | Volatile UI state -- flipped by a keypress or a mouse drag | `playback.art_size/art_graphics/tui_theme/queue_grouped`, `visualizer.enabled`, `visualizer.mode`, `visualizer.matrix_overlay`, `visualizer.bass_shake`, `appearance.rainbow` |
 
 Everything else is taste, travels between machines, and goes in `config.toml`.
@@ -271,6 +271,9 @@ username = "admin"
 cache_limit = "50GB"             # max cache size, LRU eviction at startup and as downloads land, never of offlined downloads; "0" keeps only what plays next (default: unlimited)
 download_ahead = 3               # tracks past the playing one to fetch; 0 gives up gapless (default: 250; 4294967295 is the whole queue)
 cache_dir = "/custom/path"       # explicit cache dir (default: ~/.config/koan/cache)
+streaming_quality = "original"   # "original", "auto" (Opus on mobile data) or "opus" (default: original)
+opus_kbps = 160                  # bitrate of Opus copies, 32 to 256 (default: 160)
+opus_cache_limit = "2GB"         # separate Opus cache limit (default: 2,000,000,000 bytes)
 play_queue = false               # keep this device's queue on the server (default: false)
 
 # config.toml
@@ -283,6 +286,12 @@ auto_sync_interval_mins = 60     # minutes between checks; 0 checks once at star
 A server that links (a kōan server) tells the app when its library changes, so the interval applies only to other Subsonic servers. Auto-sync runs again as soon as its settings change, in the apps or in the file.
 
 `cache_limit` takes a size such as `"500MB"` or `"50GB"`; unset or empty is unlimited. `"0"` keeps only what the queue is about to play and what was offlined, deleting each track once it has played. `download_ahead` counts tracks past the playing one: `1` is the least that keeps playback gapless, and `0` fetches each track only when it starts. Both are Settings → Storage in the apps; see [Cache management](../recipes/cache-management.md).
+
+`streaming_quality` selects the format to request for tracks missing from this device. `"opus"` asks the server to encode Opus copies at `opus_kbps`. `"auto"` prefers Opus only on metered networks. Only Android detects metered networks.
+
+kōan requests the original if the server cannot transcode or the original's known bitrate is at most 1.5 times `opus_kbps`. Offlining a track always fetches the original. Changing `opus_kbps` affects only new copies.
+
+kōan stores copies in `opus/` under the cache directory. When the cache exceeds `opus_cache_limit`, kōan removes the least recently used copies first, keeping those needed for playback. See [Cache management](../recipes/cache-management.md#opus-copies-on-mobile-data).
 
 Signing in also writes `api_key` (the key an invite or pairing stores, used instead of a password), `device_key` (the keypair this device proves itself with to the account's other devices on the local network) and `server_url` (the address the server says it is reached at, which devices compare to tell whether they share a server). All three are kept in `config.local.toml` and dropped at sign-out.
 

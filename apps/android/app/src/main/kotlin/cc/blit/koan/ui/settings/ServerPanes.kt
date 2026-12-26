@@ -28,6 +28,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import cc.blit.koan.ffi.ConnectionInfo
+import cc.blit.koan.ffi.Settings
 import cc.blit.koan.ffi.SyncPhase
 import cc.blit.koan.ffi.SyncProgress
 import cc.blit.koan.ffi.sizeInBytes
@@ -233,6 +234,31 @@ private fun AheadRow(set: UInt?, onChange: (UInt) -> Unit) {
     }
 }
 
+/** Streaming quality for tracks missing from this phone and the bitrate of Opus copies. */
+internal fun LazyListScope.streamingQuality(s: Settings, edit: ((Settings) -> Settings) -> Unit) {
+    item {
+        ChoiceRow(
+            "Streaming quality",
+            s.streamingQuality,
+            listOf(
+                "Original" to "original",
+                "Opus on mobile data" to "auto",
+                "Always Opus" to "opus",
+            ),
+        ) { quality -> edit { it.copy(streamingQuality = quality) } }
+    }
+    if (s.streamingQuality == "original") return
+    item {
+        ChoiceRow(
+            "Opus bitrate",
+            s.opusKbps.toInt(),
+            // Include custom bitrates from the configuration file.
+            (listOf(64, 96, 128, 160, 192, 256) + s.opusKbps.toInt()).distinct().sorted()
+                .map { "$it kbps" to it },
+        ) { kbps -> edit { it.copy(opusKbps = kbps.toUInt()) } }
+    }
+}
+
 /** Downloads kept on this phone, and how many run at once. */
 @Composable
 fun DownloadsPane(model: SettingsModel) {
@@ -289,6 +315,8 @@ fun DownloadsPane(model: SettingsModel) {
     val note = listOfNotNull(
         "Nothing plays gaplessly, and each track waits for its download before it starts."
             .takeIf { s.downloadAhead == 0u },
+        "Opus copies use less data and have a separate cache. Offline downloads always use the original."
+            .takeIf { s.streamingQuality != "original" },
         when (saved) {
             Keeping.Off -> "Tracks are deleted once played. What you offlined stays."
             Keeping.Limited -> "Past the limit, the tracks played longest ago are deleted first. What you offlined stays."
@@ -325,6 +353,7 @@ fun DownloadsPane(model: SettingsModel) {
             }
         }
         item { AheadRow(s.downloadAhead) { n -> model.edit { it.copy(downloadAhead = n) } } }
+        streamingQuality(s) { change -> model.edit(change) }
         item {
             ChoiceRow(
                 "Keep downloads",

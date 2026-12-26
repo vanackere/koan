@@ -17,6 +17,7 @@ pub mod lrclib;
 pub mod metamuse;
 pub mod nearby;
 pub mod offline;
+pub mod opus_copies;
 pub mod outputs;
 pub mod pair;
 pub mod photo;

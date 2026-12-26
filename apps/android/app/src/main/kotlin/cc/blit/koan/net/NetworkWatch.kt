@@ -25,6 +25,7 @@ class NetworkWatch(context: Context, private val mirror: EngineMirror) {
     private val power = context.getSystemService(PowerManager::class.java)
     @Volatile private var metered = connectivity.isActiveNetworkMetered
     private var told: Boolean? = null
+    private var toldMetered: Boolean? = null
 
     init {
         connectivity.registerDefaultNetworkCallback(
@@ -56,11 +57,21 @@ class NetworkWatch(context: Context, private val mirror: EngineMirror) {
      * on a metered network or while the device saves power.
      */
     private fun tellConstrained() {
+        tellMetered()
         val constrained = metered || power.isPowerSaveMode
         val changed = synchronized(lock) {
             (told != constrained).also { told = constrained }
         }
         if (changed) mirror.launch { setNetworkConstrained(constrained) }
+    }
+
+    /** Unlike [tellConstrained], ignores power saving, which does not change what data costs. */
+    private fun tellMetered() {
+        val metered = metered
+        val changed = synchronized(lock) {
+            (toldMetered != metered).also { toldMetered = metered }
+        }
+        if (changed) mirror.launch { setNetworkMetered(metered) }
     }
 
     private fun moved(network: Network?) {

@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 use crate::player::commands::PlayerCommand;
 use crate::player::state::{ItemState, QueueItemId, SharedPlayerState};
+use crate::remote::opus_copies;
 
 /// Where a transfer has got to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -545,7 +546,8 @@ impl DownloadStore {
     /// A transfer that never listed — its file was found on disk, or it failed
     /// before fetching anything — leaves no row. Nor does one withdrawn because
     /// nothing wanted it; one the person cancelled stays, failed as
-    /// [`CANCELLED`], so it can be retried.
+    /// [`CANCELLED`], so it can be retried. Remove a completed Opus transfer
+    /// because a finished row tells clients the original is on this device.
     fn end(&self, track_id: i64, outcome: Outcome) -> Option<(Vec<QueueItemId>, Arc<ByteFeed>)> {
         let mut entries = self.entries.write();
         let ix = entries
@@ -556,7 +558,9 @@ impl DownloadStore {
         let feed = entry.download.written.clone();
         let listed = entry.listed;
         match outcome {
-            Outcome::Done if listed => entry.download.state = DownloadState::Done,
+            Outcome::Done if listed && !opus_copies::is_copy(&entry.download.dest) => {
+                entry.download.state = DownloadState::Done
+            }
             Outcome::Failed(reason) if listed => {
                 entry.download.state = DownloadState::Failed(reason)
             }

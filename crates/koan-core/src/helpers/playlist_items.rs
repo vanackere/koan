@@ -6,6 +6,7 @@ use crate::config::Config;
 use crate::db::connection::Database;
 use crate::db::queries;
 use crate::player::state::{ItemState, PlaylistItem, QueueItemId};
+use crate::remote::opus_copies;
 
 use super::*;
 
@@ -13,14 +14,29 @@ use super::*;
 /// Returns (path, `ItemState::Ready`) for local/cached, (cache path, `ItemState::Pending`)
 /// for remote — a track with no copy here yet has to be fetched before it plays.
 /// A copy found in the cache that the row does not name is added to `found`,
-/// for the caller to record.
+/// for the caller to record. If the original is missing, a cached Opus copy
+/// is ready to play when the setting selects Opus or the server is out of
+/// reach.
 fn resolve_item_path(
     found: &mut Vec<(i64, PathBuf)>,
     cfg: &Config,
     track: &queries::TrackRow,
     remote_url: Option<&str>,
     album_date: Option<&str>,
+    uid: Option<&str>,
 ) -> (PathBuf, ItemState) {
+    let to_fetch = || {
+        let copy = uid
+            .filter(|_| opus_copies::wanted(cfg) || crate::remote::offline::out_of_reach())
+            .and_then(|uid| opus_copies::held(cfg, uid));
+        match copy {
+            Some(copy) => (copy, ItemState::Ready),
+            None => (
+                cache_path_for_track(&cfg.cache_dir(), track, album_date),
+                ItemState::Pending,
+            ),
+        }
+    };
     match queries::choose_playback_source(
         track.path.as_deref(),
         track.cached_path.as_deref(),
@@ -50,17 +66,10 @@ fn resolve_item_path(
                     }
                     (dest, ItemState::Ready)
                 }
-                None => (
-                    cache_path_for_track(&cache_dir, track, album_date),
-                    ItemState::Pending,
-                ),
+                None => to_fetch(),
             }
         }
-        _ => {
-            // Fallback: construct a cache path and mark pending.
-            let dest = cache_path_for_track(&cfg.cache_dir(), track, album_date);
-            (dest, ItemState::Pending)
-        }
+        None => to_fetch(),
     }
 }
 
@@ -161,7 +170,9 @@ pub(super) fn playlist_items_with(
             let extra = extras.get(&track.id);
             let remote_url = extra.and_then(|e| e.remote_url.as_deref());
             let album_date = extra.and_then(|e| e.album_date.as_deref());
-            let (path, state) = resolve_item_path(&mut found, cfg, track, remote_url, album_date);
+            let uid = uids.get(&track.id).map(String::as_str);
+            let (path, state) =
+                resolve_item_path(&mut found, cfg, track, remote_url, album_date, uid);
             PlaylistItem {
                 uid: uids.get(&track.id).cloned(),
                 ..playlist_item_from_track(track, album_date, path, state)

@@ -9,6 +9,7 @@ use crate::helpers::download_track;
 use crate::player::commands::PlayerCommand;
 use crate::player::state::{ItemState, QueueItemId, SharedPlayerState};
 use crate::remote::downloads::{self, DownloadStore};
+use crate::remote::opus_copies;
 
 /// Concurrent downloads the priority lane may run outside the worker pool.
 /// Small on purpose: its job is to get the track under the cursor playing, and
@@ -54,11 +55,27 @@ struct Inner {
 
 /// The parallel-downloads setting as it stands now, not as it stood when the
 /// queue was made: the queue lives as long as the process.
+///
+/// Use one regular worker when the setting selects Opus. A kōan server
+/// allows three concurrent transcodes per account and sends originals
+/// beyond that limit. The priority lane can use two slots
+/// (`PRIORITY_PERMITS`).
 fn workers_allowed() -> usize {
-    config::Config::cached()
-        .remote
-        .download_workers
-        .clamp(1, 16)
+    let cfg = config::Config::cached();
+    if opus_copies::wanted(&cfg) {
+        return 1;
+    }
+    cfg.remote.download_workers.clamp(1, 16)
+}
+
+/// Recheck `workers_allowed` when the streaming setting or network
+/// changes. Start or wake workers as needed. Excess workers finish their
+/// current transfers and wait. Transfers already running keep their format.
+pub fn quality_changed() {
+    if let Some(inner) = RUNNING.lock().upgrade() {
+        ensure_workers(&inner);
+        inner.has_work.notify_all();
+    }
 }
 
 /// Start workers until there are as many as the setting allows.
@@ -200,7 +217,8 @@ type Job = (i64, Option<QueueItemId>);
 struct Queue {
     /// Queue entries whose files are still to be fetched.
     pending: VecDeque<(i64, QueueItemId)>,
-    /// Tracks wanted in the cache with no queue entry behind them.
+    /// Tracks asked into the cache for their own sake. A playlist entry may
+    /// be waiting for the same track.
     cache: VecDeque<i64>,
     priority_active: usize,
     /// The tracks in the playback window as last worked out, which eviction
@@ -236,7 +254,7 @@ fn claim_priority(q: &mut Queue, store: &DownloadStore, item: (i64, QueueItemId)
         return Dispatch::Requeued;
     }
     q.priority_active += 1;
-    store.claim(db_id, Some(queue_id));
+    claim(q, store, db_id, Some(queue_id));
     Dispatch::Spawn
 }
 
@@ -398,13 +416,27 @@ impl DownloadQueue {
 /// Queue `track_ids` for the cache behind what is there, leaving out any
 /// already waiting. One being fetched is kept for its own sake again: it may
 /// have been unpinned while it ran, and left alone it would be withdrawn.
+///
+/// A track that a playlist entry is waiting for is queued here too, so that
+/// [`claim`] knows the person asked for the track offline.
 fn owe_into(q: &mut Queue, store: &DownloadStore, track_ids: Vec<i64>) {
     for track in track_ids {
-        let queued = q.cache.contains(&track) || q.pending.iter().any(|(t, _)| *t == track);
-        if !queued && !store.join(track, None) {
+        if !q.cache.contains(&track) && !store.join(track, None) {
             q.cache.push_back(track);
         }
     }
+}
+
+/// Claim the transfer for a playlist entry or the cache, as
+/// [`DownloadStore::claim`] does. If the track is also queued for the cache,
+/// this transfer serves both: it fetches the original, not an Opus copy.
+fn claim(q: &mut Queue, store: &DownloadStore, track: i64, entry: Option<QueueItemId>) -> bool {
+    let started = store.claim(track, entry);
+    if let Some(ix) = q.cache.iter().position(|t| *t == track) {
+        q.cache.remove(ix);
+        store.join(track, None);
+    }
+    started
 }
 
 /// There is work: start what workers the setting allows, try the server now,
@@ -595,12 +627,19 @@ fn run_download(inner: &Arc<Inner>, db_id: i64) {
     // Under the queue lock, so no entry can join the transfer between being
     // told and the transfer ending: one arriving after this finds no
     // transfer and is queued afresh.
-    if let Some(Ok(_)) = &result {
+    let copy = matches!(&result, Some(Ok(path)) if opus_copies::is_copy(path));
+    if let Some(Ok(_)) = &result
+        && !copy
+    {
         // Through the keep lane, as an unpin is, so the two land in order.
         store.pin_if_kept(db_id, || crate::remote::keep::pin_arrived(&[db_id]));
     }
-    let arrived = matches!(&result, Some(Ok(_)));
+    let arrived = matches!(&result, Some(Ok(_))) && !copy;
     let mut q = inner.queue.lock();
+    // An offline request arrived during the Opus transfer. Queue the original.
+    if copy && store.kept(db_id) {
+        q.cache.push_back(db_id);
+    }
     let settled = match result {
         Some(result) => Some(downloads::settle(&inner.state, db_id, &result)),
         // Withdrawn because nothing wanted it, as far as it last looked. An
@@ -632,6 +671,31 @@ fn run_download(inner: &Arc<Inner>, db_id: i64) {
         sync(inner);
     }
     trim_cache(inner, false);
+    if copy {
+        trim_copies(inner);
+    }
+}
+
+/// Trim the Opus cache. As in [`trim_cache`], protect the playback window
+/// and the first two tracks in playback order.
+fn trim_copies(inner: &Inner) {
+    let cfg = config::Config::cached();
+    let freed = opus_copies::trim(&cfg, || {
+        let window = inner.queue.lock().window.clone();
+        inner
+            .state
+            .playback_order()
+            .into_iter()
+            .enumerate()
+            .filter(|(n, (track, _))| {
+                *n < 2 || window.as_ref().is_none_or(|window| window.contains(track))
+            })
+            .filter_map(|(_, (_, id))| Some(inner.state.get_item(id)?.path))
+            .collect()
+    });
+    if freed > 0 {
+        inner.state.reset_items_with_missing_files();
+    }
 }
 
 /// How often the cache is checked against its limit, at most: each download
@@ -733,7 +797,7 @@ fn worker_loop(inner: Arc<Inner>, index: usize) {
                 // Already being fetched: the entry waits on that transfer
                 // rather than starting a second over it.
                 Some((db_id, entry)) => {
-                    if store.claim(db_id, entry) {
+                    if claim(&mut q, store, db_id, entry) {
                         break db_id;
                     }
                 }
@@ -795,6 +859,7 @@ fn follow_playlist(inner: Arc<Inner>) {
         if limit != last_limit {
             last_limit = limit;
             trim_cache(&inner, true);
+            trim_copies(&inner);
         }
         if current != last_cursor {
             last_cursor = current;
@@ -819,6 +884,7 @@ fn follow_playlist(inner: Arc<Inner>) {
             let limit = config::Config::cached().cache_limit_bytes();
             if limit == Some(0) || (limit.is_some() && jumped_to_unfetched) {
                 trim_cache(&inner, true);
+                trim_copies(&inner);
             }
         }
         seen = changed.wait(seen);
@@ -1410,8 +1476,8 @@ mod tests {
         assert_eq!(told(), 1);
     }
 
-    /// Asked into the cache again, a track already waiting or being fetched
-    /// is not queued twice.
+    /// Asked into the cache again, a track already waiting for the cache or
+    /// being fetched is not queued twice.
     #[test]
     fn a_download_owed_twice_is_fetched_once() {
         let (mut q, store) = (Queue::default(), DownloadStore::new());
@@ -1422,9 +1488,35 @@ mod tests {
         let cache: Vec<i64> = q.cache.iter().copied().collect();
         assert_eq!(
             cache,
-            vec![3, 4],
-            "2 is in flight, 3 is waiting already, 5 is a queue entry's"
+            vec![3, 5, 4],
+            "2 is in flight, 3 is waiting already, 5 also waits for a queue entry"
         );
+    }
+
+    /// A track asked for offline while it waits for its turn to play is
+    /// fetched once, for both. Kept, the transfer fetches the original.
+    #[test]
+    fn a_waiting_track_asked_for_offline_is_kept() {
+        let (played, prioritised, plain) = (qid(), qid(), qid());
+        let (mut q, store) = (Queue::default(), DownloadStore::new());
+        q.pending
+            .extend([(5, played), (6, prioritised), (7, plain)]);
+        owe_into(&mut q, &store, vec![5, 6]);
+
+        assert_eq!(
+            claim_priority(&mut q, &store, (6, prioritised)),
+            Dispatch::Spawn
+        );
+        assert!(store.kept(6));
+        let (track, entry) = next_item(&mut q, &store, None).expect("5 is waiting");
+        assert!(claim(&mut q, &store, track, entry));
+        assert!(store.kept(5));
+        assert_eq!(waiters(&store, 5), HashSet::from([played]));
+        assert!(q.cache.is_empty(), "neither is fetched a second time");
+
+        let (track, entry) = next_item(&mut q, &store, None).expect("7 is waiting");
+        assert!(claim(&mut q, &store, track, entry));
+        assert!(!store.kept(7), "7 is only wanted to play");
     }
 
     /// A track asked into the cache that a queue entry fetched meanwhile is

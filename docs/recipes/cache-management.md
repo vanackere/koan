@@ -31,6 +31,31 @@ download_ahead = 3
 
 The number of tracks past the playing one that are fetched before they are reached. Unset, it fetches 250 tracks past the playing one and follows the cursor from there, so a queue holding a whole library does not download the whole library. `4294967295` fetches the whole queue however long, which is what to want before taking a long queue somewhere without a connection. A small number keeps a long queue from downloading in full when it will be listened to with a connection anyway. `0` fetches only the track being played: nothing plays gaplessly, since the decoder has nothing to read ahead into, and each track waits for its download before it starts. `1` is the least that keeps gapless playback. Settings → Storage → **Download ahead** is a slider from 0 through 1, 2, 3, 5, 10, 25, 50, 100 and 250 to ∞, the whole queue.
 
+## Opus copies on mobile data
+
+```toml
+[remote]
+streaming_quality = "auto"
+opus_kbps = 160
+opus_cache_limit = "2GB"
+```
+
+A lossless track uses about 30 MB. An Opus copy of the same track at 160 kbps uses about 5 MB. On Android, go to Settings → Storage → **Streaming quality** and choose one of these options.
+
+- **Original** (the default) requests the original file.
+- **Opus on mobile data** prefers Opus on metered networks and requests originals on unmetered networks.
+- **Always Opus** prefers Opus on every network.
+
+Choose **Opus bitrate** to set the quality of new copies. The server encodes them. Use a kōan server with transcoding enabled or another Subsonic server that offers `transcodeOffset`. Once kōan has checked the server's capabilities, it requests originals if the server does not list that extension.
+
+kōan stores Opus copies in `opus/` under the cache directory. This cache has its own limit. Removing cached files also removes Opus copies.
+
+An Opus copy never counts as a download. Offlining a track fetches the original. When you add a track to the queue, kōan uses the original if it is already on the device. If the original is missing and the server is out of reach, kōan can play a cached Opus copy regardless of the setting. Speakers and other renderers always get the original.
+
+Changing networks leaves tracks already fetched or downloading in their current format. New requests follow the streaming setting.
+
+Other apps read these settings from the configuration file. They cannot detect metered networks, so `"auto"` requests originals.
+
 ## Offlined and cached
 
 Two words, for two different things:

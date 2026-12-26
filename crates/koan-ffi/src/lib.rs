@@ -1035,6 +1035,13 @@ impl KoanEngine {
         self.0.set_network_constrained(constrained)
     }
 
+    /// Report whether the current network is metered, as mobile data often
+    /// is. With `streaming_quality` set to `auto`, the player prefers Opus
+    /// copies on metered networks.
+    pub fn set_network_metered(&self, metered: bool) {
+        self.0.set_network_metered(metered)
+    }
+
     /// Stop fetching covers ahead, keeping what was fetched, until the
     /// setting is turned on again or the app starts again.
     pub fn stop_cover_preload(&self) {
@@ -5029,6 +5036,13 @@ mod types {
         /// Tracks past the playing one to fetch ahead. `None` fetches the whole
         /// queue; 0 gives up gapless playback.
         pub download_ahead: Option<u32>,
+        /// Streaming preference for tracks missing from this device.
+        /// `original` requests the original. `auto` prefers Opus on metered
+        /// networks and `opus` prefers it on every network. Offline downloads
+        /// always use the original.
+        pub streaming_quality: String,
+        /// The bitrate of Opus copies, in kbps.
+        pub opus_kbps: u32,
         pub cache_dir: String,
         pub cache_bytes: u64,
         pub auto_sync: bool,
