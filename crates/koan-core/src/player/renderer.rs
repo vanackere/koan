@@ -120,6 +120,9 @@ pub(super) struct RendererLink {
     /// The speaker stopped without fetching a converted track. Skip further
     /// conversions on this connection.
     cut_off: bool,
+    /// The track loaded a second time from the server because the speaker did
+    /// not start it. Cleared once the speaker plays the track.
+    server_retried: Option<QueueItemId>,
 }
 
 /// Time to wait for `Regrouped`, which the worker sends even on failure
@@ -662,6 +665,7 @@ impl Player {
                 lookup: 0,
                 stop_confirmed: false,
                 cut_off: false,
+                server_retried: None,
             };
             link.note_rooms();
             self.renderer = Some(link);
@@ -1849,6 +1853,7 @@ impl Player {
             && let Some(link) = self.renderer.as_mut()
         {
             link.stop_confirmed = false;
+            link.server_retried = None;
         }
         let Some((link, session)) = self.on_renderer() else {
             return;
@@ -1977,9 +1982,23 @@ impl Player {
                     && let Some((link, play)) = self.renderer.as_ref().zip(self.renderer_play())
                     && link.session.is_at_server(&play.current.token)
                 {
-                    link.session.give_up_on_server();
+                    // The server may have restarted and lost the URL. Try a new
+                    // one once before serving the file from here.
+                    let id = play.current.id;
+                    if link.server_retried == Some(id) {
+                        link.session.give_up_on_server();
+                    } else {
+                        log::info!(
+                            "upnp: {} did not start the track. Asking the server for a new URL",
+                            link.session.renderer().name
+                        );
+                        link.session.retry_server();
+                        if let Some(link) = self.renderer.as_mut() {
+                            link.server_retried = Some(id);
+                        }
+                    }
                     if let Err(e) = self.restart_current(at) {
-                        log::error!("upnp: could not serve file locally: {e}");
+                        log::error!("upnp: could not load the track again: {e}");
                     }
                     return;
                 }
@@ -2481,15 +2500,17 @@ mod tests {
         let server = connect_direct(&mut r, "RINCON_DIRECT_SILENT", 8_000);
         r.fake.silent.store(true, Ordering::Relaxed);
         r.player.process_command(PlayerCommand::Play(id));
-        r.await_count("Play", 1);
-        r.past_grace();
-        r.link().session.look();
+        for plays in 1..=2 {
+            r.await_count("Play", plays);
+            r.past_grace();
+            r.link().session.look();
+        }
         r.pump_until(|p| p.waiting().is_some());
         assert_eq!(to_fetch(&r), [id]);
         r.fake.silent.store(false, Ordering::Relaxed);
         fetched_from(&mut r, &server, id);
         r.pump_until(|p| p.shared_state.playhead_moving());
-        assert_eq!(server.offered.lock().len(), 1, "served from here");
+        assert_eq!(server.offered.lock().len(), 2, "then served from here");
     }
 
     #[test]
@@ -2584,7 +2605,7 @@ mod tests {
         assert!(r.player.waiting().is_none());
     }
 
-    /// koan serves the local file if Sonos cannot play from the server.
+    /// koan serves the local file if Sonos twice fails to play from the server.
     #[test]
     fn a_track_the_server_does_not_give_is_served_from_here() {
         let mut r = rig(WAV, true, &["a.wav"]);
@@ -2593,12 +2614,15 @@ mod tests {
         r.player.process_command(PlayerCommand::Play(r.ids[0]));
         r.await_count("Play", 1);
         r.past_grace();
+        r.link().session.look();
+        r.await_count("Play", 2);
+        r.past_grace();
         r.fake.silent.store(false, Ordering::Relaxed);
         r.link().session.look();
-        let fake = r.fake.clone();
-        let offered = server.offered.lock()[0].clone();
-        r.pump_until(|_| fake.state.lock().uri != offered);
-        assert_eq!(server.offered.lock().len(), 1, "not asked again");
+        r.await_count("Play", 3);
+        let offered = server.offered.lock().clone();
+        assert_eq!(offered.len(), 2, "not asked a third time");
+        assert!(!offered.contains(&r.fake.state.lock().uri));
         r.pump_until(|p| p.shared_state.playhead_moving());
         assert!(r.link().session.unreached("").is_none(), "it came for it");
     }
@@ -2613,26 +2637,48 @@ mod tests {
         let server = connect_sonos(&mut r, "RINCON_RESTARTED");
         r.fake.silent.store(true, Ordering::Relaxed);
         r.player.process_command(PlayerCommand::Play(r.ids[0]));
-        r.await_count("Play", 1);
-        r.past_grace();
-        r.link().session.look();
-        r.await_count("Play", 2);
-        r.past_grace();
-        r.link().session.look();
+        // Twice from the server, then from here.
+        for plays in 1..=3 {
+            r.await_count("Play", plays);
+            r.past_grace();
+            r.link().session.look();
+        }
         r.pump_until(|p| {
             p.shared_state
                 .renderer()
                 .is_some_and(|o| o.problem.is_some())
         });
-        assert_eq!(server.offered.lock().len(), 1);
+        assert_eq!(server.offered.lock().len(), 2);
 
         r.fake.silent.store(false, Ordering::Relaxed);
         r.player.process_command(PlayerCommand::Resume);
-        r.await_count("Play", 3);
+        r.await_count("Play", 4);
         r.pump_until(|p| p.shared_state.playhead_moving());
         let offered = server.offered.lock().clone();
-        assert_eq!(offered.len(), 2, "kōan requested a second share");
+        assert_eq!(offered.len(), 3, "kōan requested another share");
+        assert_eq!(r.fake.state.lock().uri, offered[2]);
+    }
+
+    /// The speaker accepts the track and stays stopped, as when the server
+    /// lost the URL in a restart. A new URL plays without another command, and
+    /// a firewall between the speaker and this device does not matter.
+    #[test]
+    fn a_track_the_speaker_does_not_start_is_loaded_again_from_the_server() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        r.fake.cut_off.store(true, Ordering::Relaxed);
+        let server = connect_sonos(&mut r, "RINCON_AGAIN");
+        r.fake.silent.store(true, Ordering::Relaxed);
+        r.player.process_command(PlayerCommand::Play(r.ids[0]));
+        r.await_count("Play", 1);
+        r.fake.silent.store(false, Ordering::Relaxed);
+        r.past_grace();
+        r.link().session.look();
+        r.pump_until(|p| p.shared_state.playhead_moving());
+        let offered = server.offered.lock().clone();
+        assert_eq!(offered.len(), 2);
         assert_eq!(r.fake.state.lock().uri, offered[1]);
+        assert_eq!(r.state(), PlaybackState::Playing);
+        assert_eq!(r.player.shared_state.renderer().unwrap().problem, None);
     }
 
     /// The next track can fail even if the first played.
@@ -2652,11 +2698,16 @@ mod tests {
         if let Some(play) = r.player.renderer_play_mut() {
             play.heard = false;
         }
+        r.fake.silent.store(true, Ordering::Relaxed);
         r.past_grace();
         r.fake.press_stop(0);
-        let fake = r.fake.clone();
-        let offered = server.offered.lock().clone();
-        r.pump_until(|_| !offered.contains(&fake.state.lock().uri));
+        let plays = r.count("Play");
+        r.await_count("Play", plays + 1);
+        assert!(server.offered.lock().contains(&r.fake.state.lock().uri));
+        r.past_grace();
+        r.link().session.look();
+        r.await_count("Play", plays + 2);
+        assert!(!server.offered.lock().contains(&r.fake.state.lock().uri));
         assert_eq!(r.player.shared_state.cursor(), Some(second));
     }
 
