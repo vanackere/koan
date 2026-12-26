@@ -223,6 +223,35 @@ private fun koanScheme(c: KoanColors, accent: Color, dark: Boolean): ColorScheme
 }
 
 /**
+ * `content` as it is drawn on a picture: light ink on a `dark` one, dark ink on
+ * a light one, the accent kept. Material's scheme goes with it, so a menu or a
+ * dialog opened from there is of one piece.
+ */
+@Composable
+fun KoanOnPicture(dark: Boolean, content: @Composable () -> Unit) {
+    val look = LocalKoanLook.current
+    val colors = if (dark) KoanColors.Dark else KoanColors.Light
+    // Provided even where nothing changes, so what `content` remembers outlives a change of picture.
+    val scheme = when {
+        dark == look.dark -> MaterialTheme.colorScheme
+        look.isOn -> koanScheme(colors, look.accent, dark)
+        else -> systemScheme(dark)
+    }
+    MaterialTheme(scheme, typography = MaterialTheme.typography, shapes = MaterialTheme.shapes) {
+        CompositionLocalProvider(
+            LocalKoanLook provides look.copy(
+                dark = dark,
+                colors = colors,
+                accent = if (look.isOn) look.accent else scheme.primary,
+                accentReadsAsText = if (dark == look.dark) look.accentReadsAsText else !look.isOn,
+            ),
+            LocalContentColor provides if (look.isOn) colors.ink else scheme.onBackground,
+            content = content,
+        )
+    }
+}
+
+/**
  * `content` in a record's accent, the look around it otherwise kept: what a
  * record's own page wraps itself in. `null` keeps the accent in force.
  */

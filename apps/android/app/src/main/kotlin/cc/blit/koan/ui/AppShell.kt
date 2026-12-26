@@ -45,6 +45,8 @@ import cc.blit.koan.ui.settings.AccountPrompts
 import cc.blit.koan.ui.settings.AskForNotificationsOnFirstPlay
 import cc.blit.koan.ui.settings.DspPrompts
 import cc.blit.koan.ui.settings.OpenedLinks
+import cc.blit.koan.ui.settings.Pane
+import cc.blit.koan.ui.settings.SettingsPaneRoute
 import cc.blit.koan.ui.settings.SignInPage
 import cc.blit.koan.ui.settings.accountModel
 import cc.blit.koan.ui.settings.dspModel
@@ -74,7 +76,7 @@ fun AppShell() {
         startFailure != null -> CouldNotStart(startFailure)
         state.signedIn == null -> Unit
         state.signedIn == false -> SignInPage(account)
-        else -> Signed()
+        else -> Signed(account::signedOut)
     }
     val dsp = dspModel()
     OpenedLinks(account, dsp)
@@ -103,7 +105,7 @@ private fun Notices() {
 }
 
 @Composable
-private fun Signed() {
+private fun Signed(onSignIn: () -> Unit) {
     val root = rememberNavBackStack(Shell)
     val stacks = Tab.all.associateWith { rememberNavBackStack(it) }
     val selected = rememberSaveable { mutableIntStateOf(Tab.all.indexOf(Tab.Library)) }
@@ -117,7 +119,7 @@ private fun Signed() {
                 onBack = { navigator.closeNowPlaying() },
                 entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(), rememberViewModelStoreNavEntryDecorator()),
                 entryProvider = entryProvider {
-                    entry<Shell> { Tabs(navigator, stacks) }
+                    entry<Shell> { Tabs(navigator, stacks, onSignIn) }
                     nowPlayingEntries()
                 },
             )
@@ -126,7 +128,7 @@ private fun Signed() {
 }
 
 @Composable
-private fun Tabs(navigator: Navigator, stacks: Map<Tab, List<NavKey>>) {
+private fun Tabs(navigator: Navigator, stacks: Map<Tab, List<NavKey>>, onSignIn: () -> Unit) {
     val app = koanApp()
     val current = navigator.tab
     val stack = stacks.getValue(current)
@@ -143,32 +145,41 @@ private fun Tabs(navigator: Navigator, stacks: Map<Tab, List<NavKey>>) {
             }
         },
     ) { padding ->
-        Box(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
-            // The other tabs' stacks go beneath the open one's, so their pages
-            // keep their saved state while hidden.
-            val shown = Tab.all.filter { it != current }.flatMap { stacks.getValue(it) } + stack
-            NavDisplay(
-                backStack = shown,
-                onBack = { navigator.pop() },
-                entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(), rememberViewModelStoreNavEntryDecorator()),
-                entryProvider = navigator.resetting(
-                    entryProvider {
-                        queueEntries()
-                        libraryEntries()
-                        searchEntries()
-                        settingsEntries()
-                        playlistsEntries()
-                        downloadsEntries()
-                        historyEntries()
-                    },
-                ),
+        Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize()) {
+            StandingBanners(
+                onSignIn = onSignIn,
+                onServer = {
+                    if (navigator.tab != Tab.Settings) navigator.select(Tab.Settings)
+                    navigator.push(SettingsPaneRoute(Pane.Server))
+                },
             )
-            // Over every page, just above the transport.
-            val activity by app.activity.tasks.collectAsStateWithLifecycle()
-            ActivityCard(activity, Modifier.align(Alignment.BottomCenter))
-            // After NavDisplay, so it takes back first at a tab's root rather
-            // than revealing the tab kept beneath.
-            BackHandler(enabled = stack.size == 1 && current != Tab.Library) { navigator.select(Tab.Library) }
+            Box(Modifier.weight(1f)) {
+                // The other tabs' stacks go beneath the open one's, so their pages
+                // keep their saved state while hidden.
+                val shown = Tab.all.filter { it != current }.flatMap { stacks.getValue(it) } + stack
+                NavDisplay(
+                    backStack = shown,
+                    onBack = { navigator.pop() },
+                    entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator(), rememberViewModelStoreNavEntryDecorator()),
+                    entryProvider = navigator.resetting(
+                        entryProvider {
+                            queueEntries()
+                            libraryEntries()
+                            searchEntries()
+                            settingsEntries()
+                            playlistsEntries()
+                            downloadsEntries()
+                            historyEntries()
+                        },
+                    ),
+                )
+                // Over every page, just above the transport.
+                val activity by app.activity.tasks.collectAsStateWithLifecycle()
+                ActivityCard(activity, Modifier.align(Alignment.BottomCenter))
+                // After NavDisplay, so it takes back first at a tab's root rather
+                // than revealing the tab kept beneath.
+                BackHandler(enabled = stack.size == 1 && current != Tab.Library) { navigator.select(Tab.Library) }
+            }
         }
     }
 }
