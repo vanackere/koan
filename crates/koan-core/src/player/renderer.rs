@@ -42,6 +42,7 @@ use crate::audio::backend::AudioEngineHandle;
 use crate::audio::buffer;
 use crate::clock::Moment;
 use crate::remote::client::PlaybackReportState;
+use crate::remote::media::Address;
 use crate::upnp::soap::SoapError;
 use crate::upnp::{self, Connection, didl, session, stream};
 
@@ -215,6 +216,8 @@ struct Slot {
     id: QueueItemId,
     token: String,
     path: PathBuf,
+    /// Stream metadata from the library or file, when available.
+    info: Option<buffer::StreamInfo>,
 }
 
 /// A session decoded and processed here, streamed to the renderer.
@@ -483,6 +486,7 @@ impl Player {
                 link.session.look();
             }
         }
+        self.refresh_direct();
         self.queue_next_on_renderer();
     }
 
@@ -579,6 +583,21 @@ impl Player {
         }
     }
 
+    /// Tell the queue which tracks the renderer can play from the server
+    /// without a download. A DSP profile disables direct playback because
+    /// this device processes the audio.
+    fn refresh_direct(&mut self) {
+        let direct = self
+            .renderer
+            .as_ref()
+            .and_then(|link| Some((link.session.direct()?, link.device_name().to_string())))
+            .filter(|(_, device)| self.dsp_for(device).is_none())
+            .map(|(direct, _)| direct);
+        if self.shared_state.set_direct(direct) {
+            self.open_addressed();
+        }
+    }
+
     /// Make `connection`'s renderer the output, or this device with `None`,
     /// and carry on from where the music is, as it was: playing on, paused,
     /// or still waiting for its download.
@@ -645,6 +664,7 @@ impl Player {
             };
             link.note_rooms();
             self.renderer = Some(link);
+            self.refresh_direct();
             self.read_room_volumes();
         }
 
@@ -806,7 +826,8 @@ impl Player {
     /// Open a session on the renderer: `try_open_session` for the renderer
     /// output. Only a file on disk opens here. With a DSP profile for the
     /// renderer the session is processed here and streamed; without one the
-    /// renderer is handed the file.
+    /// renderer gets the file unless kōan must convert it. For direct
+    /// playback, only the server needs a file on disk.
     pub(super) fn try_open_on_renderer(
         &mut self,
         id: QueueItemId,
@@ -827,6 +848,19 @@ impl Player {
             .expect("caller checked")
             .device_name()
             .to_string();
+        self.refresh_direct();
+        let direct = self.shared_state.plays_direct(id);
+        // If direct playback is no longer possible, wait for the download.
+        if direct.is_none()
+            && !matches!(
+                self.shared_state.item_source_on_disk(id),
+                Some(super::state::PlaybackSource::Ready(_))
+            )
+            && self.shared_state.item_state(id) == Some(ItemState::Pending)
+        {
+            self.park(id, seek_ms, start);
+            return Ok(());
+        }
         let profile = self.dsp_for(&device);
         let link = self.renderer.as_ref().expect("caller checked");
         let encoding = [stream::Encoding::Flac, stream::Encoding::Wav]
@@ -845,7 +879,9 @@ impl Player {
                 ),
             }
         }
-        let extension = container_of(&path);
+        let extension = direct
+            .as_ref()
+            .map_or_else(|| container_of(&path), |d| d.extension.to_string());
         let link = self.renderer.as_mut().expect("caller checked");
         let Some(mime) = link.session.mime_for(&extension) else {
             let reason = format!(
@@ -856,9 +892,10 @@ impl Player {
             return Err(self.renderer_refuses(id, reason));
         };
 
-        let info = match info {
-            Some(info) => info,
-            None => buffer::probe_file(&path)?,
+        let info = match (&direct, info) {
+            (Some(direct), _) => direct.info.clone(),
+            (None, Some(info)) => info,
+            (None, None) => buffer::probe_file(&path)?,
         };
         let link = self.renderer.as_ref().expect("caller checked");
         if let Some(reason) =
@@ -888,8 +925,19 @@ impl Player {
             };
         }
         let track = self.shared_state.get_item(id).and_then(|i| i.db_id);
-        let Some((token, url, art)) = link.session.serve_track(track, &path, mime, &extension)
-        else {
+        let served = if direct.is_some() {
+            match link.session.serve_from_server(track, mime) {
+                Address::Pending => None,
+                Address::There(offer) => Some((offer.url.clone(), offer.url, offer.cover)),
+                Address::Here => {
+                    self.shared_state.refuse_direct(id);
+                    return self.try_open_on_renderer(id, Source::File(path), None, seek_ms, start);
+                }
+            }
+        } else {
+            link.session.serve_track(track, &path, mime, &extension)
+        };
+        let Some((token, url, art)) = served else {
             // The player opens the parked track on `Event::Addressed`, as it
             // opens a download on `TrackReady`.
             self.park(id, seek_ms, start);
@@ -924,6 +972,7 @@ impl Player {
                 id,
                 token,
                 path: path.clone(),
+                info: Some(info.clone()),
             },
             seek_ms,
         );
@@ -1149,6 +1198,7 @@ impl Player {
                 id,
                 token,
                 path: path.clone(),
+                info: Some(info.clone()),
             },
             0,
         );
@@ -1229,6 +1279,12 @@ impl Player {
         if start == Run::Playing {
             self.report(PlaybackReportState::Paused);
         }
+        // A server track may have no local copy. Wait for the download
+        // and open it paused at the requested position.
+        if self.shared_state.item_state(id) == Some(ItemState::Pending) {
+            self.park(id, seek_ms, Run::Paused);
+            return Ok(());
+        }
         self.try_open_session(id, Source::File(path), Some(info), seek_ms, Run::Paused)
     }
 
@@ -1244,6 +1300,7 @@ impl Player {
         self.awake = None;
         self.shared_state.set_renderer_clock(None);
         self.shared_state.set_renderer(None);
+        self.shared_state.set_direct(None);
     }
 
     /// The renderer's description of what `url` plays. A stream (`whole`
@@ -1338,9 +1395,12 @@ impl Player {
         let Some((next_id, path)) = next else {
             return;
         };
-        let extension = container_of(&path);
+        let direct = self.shared_state.plays_direct(next_id);
+        let (extension, info) = match &direct {
+            Some(direct) => (direct.extension.to_string(), Some(direct.info.clone())),
+            None => (container_of(&path), buffer::probe_file(&path).ok()),
+        };
         let link = self.renderer.as_ref().expect("checked above");
-        let info = buffer::probe_file(&path).ok();
         let mime = link.session.mime_for(&extension).filter(|_| {
             info.as_ref().is_none_or(|i| {
                 link.session
@@ -1358,11 +1418,23 @@ impl Player {
             }
             return;
         };
-        let duration = info.map_or(0, |i| i.duration_ms);
+        let duration = info.as_ref().map_or(0, |i| i.duration_ms);
         let track = self.shared_state.get_item(next_id).and_then(|i| i.db_id);
         // `Event::Addressed` wakes the player loop to retry the next track.
-        let Some((token, url, art)) = link.session.serve_track(track, &path, mime, &extension)
-        else {
+        let served = if direct.is_some() {
+            match link.session.serve_from_server(track, mime) {
+                Address::Pending => None,
+                Address::There(offer) => Some((offer.url.clone(), offer.url, offer.cover)),
+                // Queue the next track on the renderer after it downloads.
+                Address::Here => {
+                    self.shared_state.refuse_direct(next_id);
+                    None
+                }
+            }
+        } else {
+            link.session.serve_track(track, &path, mime, &extension)
+        };
+        let Some((token, url, art)) = served else {
             return;
         };
         let metadata = self.didl_for(next_id, &path, &url, &art, mime, true, duration);
@@ -1383,6 +1455,7 @@ impl Player {
                     id: next_id,
                     token,
                     path,
+                    info,
                 });
             }
             Err(_) if !link.session.answers() => {}
@@ -2077,14 +2150,13 @@ impl Player {
         let Some(next) = self.renderer_play().and_then(|p| p.next.as_ref()) else {
             return;
         };
-        let (id, path) = (next.id, next.path.clone());
+        let (id, path, info) = (next.id, next.path.clone(), next.info.clone());
         if self.shared_state.get_item(id).is_none() {
             // Handed over, then taken out of the queue before it played.
             log::info!("upnp: renderer moved on to {id:?}, which is no longer queued");
             self.renderer_released();
             return;
         }
-        let info = buffer::probe_file(&path).ok();
         let Some((link, session)) = self.on_renderer() else {
             return;
         };
@@ -2141,12 +2213,14 @@ impl Player {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::sync::Arc;
 
     use super::*;
     use crate::audio::backend::{AudioBackend, BackendError, DeviceInfo};
     use crate::player::commands::PlayerCommand;
     use crate::player::state::{PlaybackState, PlaylistItem, QueueMode};
+    use crate::remote::media::Facts;
     use crate::upnp::fake::FakeRenderer;
 
     const WAV: &str = "http-get:*:audio/wav:*,http-get:*:audio/x-wav:*";
@@ -2225,11 +2299,20 @@ mod tests {
         http: crate::upnp::serve::Listener,
         offered: parking_lot::Mutex<Vec<String>>,
         revoked: parking_lot::Mutex<Vec<String>>,
+        /// Track metadata supplied by the test. Empty by default.
+        known: parking_lot::Mutex<HashMap<i64, Facts>>,
         /// Hold this lock to delay the server's reply.
         stalled: parking_lot::Mutex<()>,
     }
 
     impl crate::remote::media::Source for FakeServer {
+        fn facts(&self, tracks: &[i64]) -> HashMap<i64, Facts> {
+            let known = self.known.lock();
+            tracks
+                .iter()
+                .filter_map(|t| Some((*t, known.get(t)?.clone())))
+                .collect()
+        }
         fn offer(&self, track: i64) -> Result<Option<crate::remote::media::Offer>, String> {
             let _answer = self.stalled.lock();
             let Some((_, path)) = self.files.iter().find(|(id, _)| *id == track) else {
@@ -2266,6 +2349,7 @@ mod tests {
                 http: upnp::serve::Listener::start(0, Box::new(|_, _| {})).unwrap(),
                 offered: Default::default(),
                 revoked: Default::default(),
+                known: Default::default(),
                 stalled: Default::default(),
             })
         }
@@ -2274,13 +2358,157 @@ mod tests {
     /// Connect to the fake Sonos player `player` and return its server.
     fn connect_sonos(r: &mut Rig, player: &str) -> Arc<FakeServer> {
         let server = FakeServer::holding(r);
+        connect_sonos_to(r, player, server.clone());
+        server
+    }
+
+    fn connect_sonos_to(r: &mut Rig, player: &str, server: Arc<FakeServer>) {
         r.player.process_command(PlayerCommand::UseRenderer(None));
         let mut connection =
             upnp::open(r.fake.sonos(player, true), &r.player.command_sender()).unwrap();
-        connection.session.set_source(server.clone());
+        connection.session.set_source(server);
         r.player
             .process_command(PlayerCommand::UseRenderer(Some(Box::new(connection))));
+    }
+
+    /// Simulate tracks available only on the server, with their formats
+    /// in the library. Connect to the fake Sonos player `player`.
+    fn connect_direct(r: &mut Rig, player: &str, rate: u32) -> Arc<FakeServer> {
+        let server = FakeServer::holding(r);
+        for (track, _) in &server.files {
+            let info = buffer::StreamInfo {
+                codec: "WAV".into(),
+                sample_rate: rate,
+                channels: 1,
+                bit_depth: Some(16),
+                bitrate_kbps: None,
+                duration_ms: 30_000,
+            };
+            let facts = Facts {
+                extension: "wav",
+                info,
+            };
+            server.known.lock().insert(*track, facts);
+        }
+        let state = r.player.shared_state.clone();
+        for id in &r.ids {
+            let missing = r._dir.path().join("not here").join(id.0.to_string());
+            state.update_paths(&[(*id, missing)]);
+            state.update_item_state(*id, ItemState::Pending);
+        }
+        connect_sonos_to(r, player, server.clone());
         server
+    }
+
+    fn to_fetch(r: &Rig) -> Vec<QueueItemId> {
+        let pending = r.player.shared_state.pending_downloads();
+        pending.into_iter().map(|(_, id)| id).collect()
+    }
+
+    /// Simulate a completed download of `id` using the server's file.
+    fn fetched_from(r: &mut Rig, server: &FakeServer, id: QueueItemId) {
+        let track = r.player.shared_state.item_db_id(id).unwrap();
+        let (_, file) = server.files.iter().find(|(t, _)| *t == track).unwrap();
+        let downloads = r.player.shared_state.downloads().clone();
+        downloads.claim(track, Some(id));
+        crate::remote::downloads::settle(&r.player.shared_state, track, &Ok(file.clone()))
+            .announce(&r.player.command_sender());
+    }
+
+    #[test]
+    fn a_sonos_player_plays_from_the_server_with_no_download() {
+        let mut r = rig(WAV, true, &["a.wav", "b.wav"]);
+        let server = connect_direct(&mut r, "RINCON_DIRECT", 8_000);
+        assert!(to_fetch(&r).is_empty());
+        r.player.process_command(PlayerCommand::Play(r.ids[0]));
+        r.await_count("SetNextAVTransportURI", 1);
+        r.pump_until(|p| p.shared_state.playhead_moving());
+        let offered = server.offered.lock().clone();
+        assert_eq!(offered.len(), 2, "the track and the next");
+        r.at(2_000);
+        r.fake.finish_track();
+        let second = r.ids[1];
+        r.pump_until(|p| p.shared_state.cursor() == Some(second));
+        let track = r.player.session().unwrap().track.clone();
+        assert_eq!((track.id, track.duration_ms), (second, 30_000));
+        assert!(to_fetch(&r).is_empty());
+    }
+
+    #[test]
+    fn a_track_a_sonos_player_cannot_take_as_it_is_is_downloaded() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        connect_direct(&mut r, "RINCON_DIRECT_HIRES", 96_000);
+        assert_eq!(to_fetch(&r), r.ids);
+        r.player.process_command(PlayerCommand::Play(r.ids[0]));
+        assert!(r.player.waiting().is_some());
+    }
+
+    #[test]
+    fn a_track_the_server_gives_no_address_for_is_downloaded() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        let id = r.ids[0];
+        let server = FakeServer::holding(&r);
+        let refusing = connect_direct(&mut r, "RINCON_REFUSED", 8_000);
+        let known = refusing.known.lock().clone();
+        let none = Arc::new(FakeServer {
+            files: Vec::new(),
+            http: upnp::serve::Listener::start(0, Box::new(|_, _| {})).unwrap(),
+            offered: Default::default(),
+            revoked: Default::default(),
+            known: parking_lot::Mutex::new(known),
+            stalled: Default::default(),
+        });
+        connect_sonos_to(&mut r, "RINCON_REFUSED", none);
+        r.player.process_command(PlayerCommand::Play(id));
+        r.pump_until(|p| !p.shared_state.pending_downloads().is_empty());
+        assert_eq!(r.count("SetAVTransportURI"), 0);
+        fetched_from(&mut r, &server, id);
+        r.await_count("SetAVTransportURI", 1);
+        r.pump_until(|p| p.shared_state.playhead_moving());
+    }
+
+    /// The speaker takes the address and plays nothing.
+    #[test]
+    fn a_track_a_speaker_cannot_fetch_from_the_server_is_downloaded() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        let id = r.ids[0];
+        let server = connect_direct(&mut r, "RINCON_DIRECT_SILENT", 8_000);
+        r.fake.silent.store(true, Ordering::Relaxed);
+        r.player.process_command(PlayerCommand::Play(id));
+        r.await_count("Play", 1);
+        r.past_grace();
+        r.link().session.look();
+        r.pump_until(|p| p.waiting().is_some());
+        assert_eq!(to_fetch(&r), [id]);
+        r.fake.silent.store(false, Ordering::Relaxed);
+        fetched_from(&mut r, &server, id);
+        r.pump_until(|p| p.shared_state.playhead_moving());
+        assert_eq!(server.offered.lock().len(), 1, "served from here");
+    }
+
+    #[test]
+    fn leaving_the_speaker_downloads_the_queue_and_keeps_the_place() {
+        let mut r = rig(WAV, true, &["a.wav", "b.wav"]);
+        connect_direct(&mut r, "RINCON_DIRECT_LEFT", 8_000);
+        r.player.process_command(PlayerCommand::Play(r.ids[0]));
+        r.pump_until(|p| p.shared_state.playhead_moving());
+        r.at(5_000);
+        r.player.process_command(PlayerCommand::UseRenderer(None));
+        assert_eq!(to_fetch(&r), r.ids);
+        let waiting = r.player.waiting().expect("waits for its file");
+        assert_eq!(waiting.id, r.ids[0]);
+        assert!((4_000..7_000).contains(&waiting.position_ms));
+    }
+
+    #[test]
+    fn a_profile_for_the_speaker_needs_the_files_here() {
+        let mut r = rig(WAV, true, &["a.wav"]);
+        connect_direct(&mut r, "RINCON_DIRECT_EQ", 8_000);
+        assert!(to_fetch(&r).is_empty());
+        with_renderer_profile(&mut r);
+        r.player.process_command(PlayerCommand::Play(r.ids[0]));
+        assert!(r.player.waiting().is_some());
+        assert_eq!(to_fetch(&r), r.ids);
     }
 
     /// The number of bytes the renderer read from `uri`.

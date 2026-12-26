@@ -2182,6 +2182,14 @@ impl Player {
             Some(PlaybackSource::Ready(path)) => {
                 self.open_session(info.id, Source::File(path), Some(known), position_ms, start)?;
             }
+            // The renderer played this track from the server. Wait for a
+            // local copy before restarting it.
+            None if self.renderer.is_some()
+                && self.shared_state.item_state(info.id) == Some(ItemState::Pending) =>
+            {
+                self.park(info.id, position_ms, start);
+                return Ok(());
+            }
             None => return Ok(()),
         }
 
@@ -3035,6 +3043,7 @@ impl Player {
             && let Some(id) = self.session().map(|s| s.track.id)
             && self.shared_state.is_cursor(id)
             && matches!(self.shared_state.item_state(id), Some(ItemState::Pending))
+            && self.shared_state.plays_direct(id).is_none()
         {
             log::info!("track {id:?} ended unheard before its download did; waiting for it");
             let start = self.intent().unwrap_or(Run::Playing);

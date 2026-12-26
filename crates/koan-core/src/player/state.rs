@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use uuid::Uuid;
 
 use crate::remote::downloads::{ByteFeed, DownloadStore};
+use crate::remote::media::{Direct, Facts};
 
 /// Kept back from the end of a track when seeking, so dragging the thumb all
 /// the way over lands in the last moment of it rather than in the next track.
@@ -941,6 +942,8 @@ pub struct SharedPlayerState {
 
     /// The UPnP renderer playing in place of the local output, if one is.
     renderer: parking_lot::RwLock<Option<crate::upnp::Output>>,
+    /// The renderer's cache of tracks eligible for direct playback.
+    direct: parking_lot::RwLock<Option<Arc<Direct>>>,
 
     /// The play mode, as `PlayMode::to_bits`. Written by the player's
     /// `publish` alone; the queue's own reads (the lookahead, advancing)
@@ -1014,6 +1017,7 @@ impl SharedPlayerState {
             output_opening: parking_lot::Mutex::new(None),
             seeks: AtomicU64::new(0),
             renderer: parking_lot::RwLock::new(None),
+            direct: parking_lot::RwLock::new(None),
             play_mode: AtomicU8::new(0),
             sleep: parking_lot::RwLock::new(None),
             sleep_fading: AtomicBool::new(false),
@@ -1198,6 +1202,56 @@ impl SharedPlayerState {
     /// The renderer this koan is playing to, when it is not its own output.
     pub fn renderer(&self) -> Option<crate::upnp::Output> {
         self.renderer.read().clone()
+    }
+
+    /// Set or clear the cache the queue uses to skip downloads for direct
+    /// playback. Returns whether the cache instance changed.
+    pub(crate) fn set_direct(&self, direct: Option<Arc<Direct>>) -> bool {
+        let mut held = self.direct.write();
+        if held.as_ref().map(Arc::as_ptr) == direct.as_ref().map(Arc::as_ptr) {
+            return false;
+        }
+        *held = direct;
+        drop(held);
+        self.fetch_again();
+        true
+    }
+
+    /// Wake the download queue to recheck which tracks it needs.
+    fn fetch_again(&self) {
+        self.pending_version.fetch_add(1, Ordering::AcqRel);
+        self.bump_version();
+    }
+
+    /// Metadata for the tracks the renderer can play from the server.
+    fn direct_tracks(&self, tracks: &[i64]) -> HashMap<i64, Facts> {
+        let direct = self.direct.read().clone();
+        direct.map_or_else(HashMap::new, |direct| direct.facts(tracks))
+    }
+
+    /// Return the metadata for `id` if the renderer can play the track
+    /// from the server without a local file.
+    pub fn plays_direct(&self, id: QueueItemId) -> Option<Facts> {
+        if self.direct.read().is_none() || self.here_only() {
+            return None;
+        }
+        let item = self.get_item(id)?;
+        if !matches!(item.state, ItemState::Ready | ItemState::Pending) {
+            return None;
+        }
+        let track = item.db_id?;
+        self.direct_tracks(&[track]).remove(&track)
+    }
+
+    /// The renderer has no usable server URL for `id`. Let the queue
+    /// download the track if needed.
+    pub(crate) fn refuse_direct(&self, id: QueueItemId) {
+        if let Some(direct) = self.direct.read().clone()
+            && let Some(track) = self.item_db_id(id)
+        {
+            direct.refuse(track);
+            self.fetch_again();
+        }
     }
 
     pub(crate) fn set_renderer(&self, output: Option<crate::upnp::Output>) {
@@ -1911,6 +1965,12 @@ impl SharedPlayerState {
             pass,
         };
         drop(pl);
+        if let Some(id) = step.next
+            && self.plays_direct(id).is_some()
+        {
+            step.chosen = self.get_item(id).map(|item| (id, item.path));
+            return Some(step);
+        }
         // A download gone from disk is not decoded (it would fail and be
         // skipped) but fetched again: the decoder stops at it, as at any
         // track not here yet, and the advance plays it once it lands.
@@ -2186,7 +2246,12 @@ impl SharedPlayerState {
     /// An item with no library row behind it has nowhere to be fetched from,
     /// so its source is given as it is and fails to open honestly. Looked at
     /// with no lock held.
+    ///
+    /// Direct playback returns `Ready` even if the local path is missing.
     pub fn item_source_on_disk(&self, id: QueueItemId) -> Option<PlaybackSource> {
+        if self.plays_direct(id).is_some() {
+            return Some(PlaybackSource::Ready(self.get_item(id)?.path));
+        }
         let source = self.item_playback_source(id)?;
         let PlaybackSource::Ready(path) = &source else {
             return Some(source);
@@ -2346,13 +2411,19 @@ impl SharedPlayerState {
     /// Every playlist item still waiting for its file that has a track to
     /// fetch, as `(db_id, QueueItemId)`, in the order the player will reach
     /// it — see `reach_order`. What the download queue fetches, and in that
-    /// order.
+    /// order. Leaves out what a renderer plays from the server.
     pub fn pending_downloads(&self) -> Vec<(i64, QueueItemId)> {
-        let pl = self.playlist.read();
-        reach_order(&pl)
-            .filter(|item| matches!(item.state, ItemState::Pending))
-            .filter_map(|item| item.db_id.map(|db_id| (db_id, item.id)))
-            .collect()
+        let mut pending: Vec<_> = {
+            let pl = self.playlist.read();
+            reach_order(&pl)
+                .filter(|item| matches!(item.state, ItemState::Pending))
+                .filter_map(|item| item.db_id.map(|db_id| (db_id, item.id)))
+                .collect()
+        };
+        let tracks: Vec<i64> = pending.iter().map(|(track, _)| *track).collect();
+        let direct = self.direct_tracks(&tracks);
+        pending.retain(|(track, _)| !direct.contains_key(track));
+        pending
     }
 
     /// Every entry with a library track the player can still reach, in the

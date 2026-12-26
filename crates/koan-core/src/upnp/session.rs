@@ -39,7 +39,7 @@ use super::serve::{Listener, Served};
 use super::soap::{self, SoapError, arg};
 use super::{didl, sonos, xml};
 use crate::clock::Moment;
-use crate::remote::media::{self, Address, Addresses};
+use crate::remote::media::{self, Address, Addresses, Direct};
 
 const SUBSCRIPTION_SECONDS: u64 = 1800;
 /// How long the initial event may take before the renderer is taken to send
@@ -181,6 +181,8 @@ pub struct Session {
     sink: Vec<Option<String>>,
     /// Server URL requests and replies.
     addresses: Addresses,
+    /// Direct playback cache for Sonos. `None` for other renderers.
+    direct: Option<Arc<Direct>>,
     /// Server URLs the renderer may still play.
     at_server: Mutex<Vec<String>>,
     /// Set when the renderer fails to play from the server. While it is set, the
@@ -340,7 +342,9 @@ impl Session {
             volume.store(u16::from(v), Ordering::Release);
         }
 
-        let addresses = ask_through(Arc::new(media::Server), &shared, listener.port());
+        let server = Arc::new(media::Server);
+        let addresses = ask_through(server.clone(), &shared, listener.port());
+        let direct = direct_from(server, &shared);
         let (stop_tx, stop_rx) = crossbeam_channel::bounded::<()>(1);
         spawn_watcher(shared.clone(), look_rx, seen, on_event, stop_rx.clone());
         spawn_renewer(shared.clone(), renew_rx, stop_rx);
@@ -362,6 +366,7 @@ impl Session {
             listener,
             sink,
             addresses,
+            direct,
             at_server: Mutex::new(Vec::new()),
             server_failed: AtomicBool::new(false),
             stop: stop_tx,
@@ -405,7 +410,8 @@ impl Session {
 
     #[cfg(test)]
     pub(crate) fn set_source(&mut self, source: Arc<dyn media::Source>) {
-        self.addresses = ask_through(source, &self.shared, self.listener.port());
+        self.addresses = ask_through(source.clone(), &self.shared, self.listener.port());
+        self.direct = direct_from(source, &self.shared);
     }
 
     /// Return the token, track URL and cover URL for `track` as `serve` does.
@@ -422,24 +428,42 @@ impl Session {
         mime: &str,
         extension: &str,
     ) -> Option<(String, String, String)> {
+        match self.serve_from_server(track, mime) {
+            Address::Pending => None,
+            Address::There(offer) => Some((offer.url.clone(), offer.url, offer.cover)),
+            Address::Here => Some(self.serve(path, mime, extension)),
+        }
+    }
+
+    /// Return the server's offer for `track` if its MIME type matches
+    /// `mime`, `Address::Pending` during lookup or `Address::Here` if
+    /// the renderer cannot use a server URL.
+    pub fn serve_from_server(&self, track: Option<i64>, mime: &str) -> Address {
         let address = track
             .filter(|_| {
                 self.shared.renderer.sonos.is_some() && !self.server_failed.load(Ordering::Acquire)
             })
             .map_or(Address::Here, |track| self.addresses.get(track));
         match address {
-            Address::Pending => None,
             Address::There(offer) if offer.mime == mime => {
                 self.at_server.lock().push(offer.url.clone());
-                Some((offer.url.clone(), offer.url, offer.cover))
+                Address::There(offer)
             }
             // A different MIME type may mean a different file.
             Address::There(offer) => {
                 self.addresses.end(offer.url);
-                Some(self.serve(path, mime, extension))
+                Address::Here
             }
-            Address::Here => Some(self.serve(path, mime, extension)),
+            other => other,
         }
+    }
+
+    /// Return the Sonos playback cache unless the speaker failed to play
+    /// from the server. `retry_server` enables direct playback again.
+    pub fn direct(&self) -> Option<Arc<Direct>> {
+        self.direct
+            .clone()
+            .filter(|_| !self.server_failed.load(Ordering::Acquire))
     }
 
     /// Whether `token` is a server URL this session holds.
@@ -473,6 +497,9 @@ impl Session {
             );
         }
         self.addresses.stop_resting();
+        if let Some(direct) = &self.direct {
+            direct.retry();
+        }
     }
 
     /// Revoke the server URLs that are not in `tokens`.
@@ -786,6 +813,13 @@ impl Drop for Session {
                 }
             });
     }
+}
+
+/// Create a direct playback cache for `source` if the renderer is a
+/// Sonos player. Return `None` for other renderers.
+fn direct_from(source: Arc<dyn media::Source>, shared: &Shared) -> Option<Arc<Direct>> {
+    let speaker = shared.renderer.sonos.clone()?;
+    Some(Arc::new(Direct::new(source, speaker)))
 }
 
 /// Ask `source` for addresses, and tell the player as each answer arrives.

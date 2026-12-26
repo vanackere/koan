@@ -376,8 +376,10 @@ Other apps list one entry per group, such as `Kitchen + Bathroom`.
 - **UPnP must be on** in the Sonos app's connection security settings, as it is
   by default.
 - **Tracks from your kōan server.** Speakers fetch the original files directly
-  from the server without connecting to the device you play from. Make sure
-  the speakers can reach the address in `server.url`.
+  from the server without connecting to the device you play from. Skipping
+  the download to your device saves data and can start playback sooner.
+  Make sure the speakers can reach the address in `server.url`. If a speaker
+  cannot fetch a track, kōan downloads it to your device.
 - **Local files, tracks with EQ and converted tracks.** Speakers fetch
   these from the device you play from. If they cannot reach it, kōan skips
   tracks that need conversion without EQ. To allow access from another
