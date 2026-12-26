@@ -2694,6 +2694,13 @@ pub struct Settings {
     /// Tracks past the playing one to fetch ahead. `None` fetches the whole
     /// queue; 0 gives up gapless playback.
     pub download_ahead: Option<u32>,
+    /// Streaming preference for tracks missing from this device.
+    /// `original` requests the original. `auto` prefers Opus on metered
+    /// networks and `opus` prefers it on every network. Offline downloads
+    /// always use the original.
+    pub streaming_quality: String,
+    /// The bitrate of Opus copies, in kbps.
+    pub opus_kbps: u32,
     pub cache_dir: String,
     pub cache_bytes: u64,
     pub auto_sync: bool,

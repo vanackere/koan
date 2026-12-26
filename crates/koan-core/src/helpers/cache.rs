@@ -305,9 +305,12 @@ pub fn clear_download_cache(db: &Database, cfg: &Config) -> CacheCleared {
 }
 
 /// Delete every download that was cached to play, keeping what was saved:
-/// the files eviction may take anyway, taken now. Kept covers stay.
+/// remove all files eligible for eviction and every Opus copy. Keep saved
+/// covers.
 pub fn clear_unsaved_downloads(db: &Database) -> CacheCleared {
-    match queries::cached_files(&db.conn) {
+    let (files, bytes) = crate::remote::opus_copies::clear(&Config::cached());
+    cache_shrank(bytes);
+    let mut cleared = match queries::cached_files(&db.conn) {
         Ok(files) => {
             let ids: Vec<i64> = files.iter().map(|f| f.track_id).collect();
             clear_downloads_for(db, &ids)
@@ -316,10 +319,13 @@ pub fn clear_unsaved_downloads(db: &Database) -> CacheCleared {
             log::warn!("could not read the cached downloads: {e}");
             CacheCleared::default()
         }
-    }
+    };
+    cleared.files += files;
+    cleared.bytes += bytes;
+    cleared
 }
 
-/// Delete the downloaded copies of just these tracks.
+/// Delete downloads and Opus copies for the specified tracks only.
 ///
 /// The per-track counterpart of `clear_download_cache`, for throwing away one
 /// record rather than the lot. A track playing from a copy being removed keeps
@@ -349,6 +355,16 @@ pub fn clear_downloads_for(db: &Database, track_ids: &[i64]) -> CacheCleared {
     if let Err(e) = queries::clear_cached_paths_for(&db.conn, track_ids) {
         log::warn!("removed downloads but failed to forget them ({e})");
     }
+    let uids = queries::uids::uids_for(
+        &db.conn,
+        queries::uids::UidKind::Track,
+        track_ids.iter().copied(),
+    )
+    .unwrap_or_default();
+    let (files, bytes) =
+        crate::remote::opus_copies::clear_for(&Config::cached(), uids.values().map(String::as_str));
+    cleared.files += files;
+    cleared.bytes += bytes;
     crate::remote::keep::cleared(&db.conn);
     cache_shrank(cleared.bytes);
     cleared

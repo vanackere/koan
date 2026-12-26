@@ -92,6 +92,10 @@ pub enum DownloadError {
     },
     #[error("request could not be built: {0}")]
     Request(String),
+    /// The response lacks the expected media type. A server that cannot
+    /// transcode or has reached its limit may send the original instead.
+    #[error("the server response lacks the expected media type for the transcode")]
+    NotTranscoded,
     #[error("no longer wanted")]
     Cancelled,
 }
@@ -110,7 +114,9 @@ impl DownloadError {
     pub fn is_retryable(&self) -> bool {
         match self {
             DownloadError::Http(e) => e.is_timeout() || e.is_connect() || e.is_request(),
-            DownloadError::Io(_) | DownloadError::Incomplete { .. } => true,
+            DownloadError::Io(_)
+            | DownloadError::Incomplete { .. }
+            | DownloadError::NotTranscoded => true,
             DownloadError::Status { status, .. } => {
                 status.is_server_error() || *status == reqwest::StatusCode::TOO_MANY_REQUESTS
             }
@@ -409,6 +415,21 @@ pub fn download_with_retries(
     request: impl Fn() -> Result<reqwest::blocking::RequestBuilder, DownloadError>,
     on_progress: impl Fn(u64, u64),
 ) -> Result<u64, DownloadError> {
+    download_of_type(dest, None, attempts, patience, request, on_progress)
+}
+
+/// Like [`download_with_retries`], with an optional media type check.
+/// When `expected` is set, reject audio responses whose `Content-Type` is
+/// missing or does not start with `expected`. The attempt returns
+/// [`DownloadError::NotTranscoded`] before writing the response body.
+pub fn download_of_type(
+    dest: &Path,
+    expected: Option<&str>,
+    attempts: u32,
+    patience: Option<Patience<'_>>,
+    request: impl Fn() -> Result<reqwest::blocking::RequestBuilder, DownloadError>,
+    on_progress: impl Fn(u64, u64),
+) -> Result<u64, DownloadError> {
     let attempts = attempts.max(1);
     let mut failures = 0;
     let cancelled: &dyn Fn() -> bool = match &patience {
@@ -423,7 +444,7 @@ pub fn download_with_retries(
             break DownloadError::Cancelled;
         }
 
-        let e = match attempt_download(dest, &request, &on_progress, cancelled) {
+        let e = match attempt_download(dest, expected, &request, &on_progress, cancelled) {
             Ok(bytes) => {
                 if let Some(p) = &patience {
                     p.outage.up();
@@ -496,6 +517,7 @@ fn wait_unless_cancelled(deadline: Instant, cancelled: &dyn Fn() -> bool) -> boo
 
 fn attempt_download(
     dest: &Path,
+    expected: Option<&str>,
     request: &impl Fn() -> Result<reqwest::blocking::RequestBuilder, DownloadError>,
     on_progress: &impl Fn(u64, u64),
     cancelled: &dyn Fn() -> bool,
@@ -513,15 +535,19 @@ fn attempt_download(
     // success status proves nothing on a binary endpoint. Without this, an error
     // response gets written to disk and cached as if it were audio — it then
     // reports Ready and fails to decode forever.
-    if resp
+    let content_type = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|ct| ct.contains("json") || ct.contains("xml"))
-    {
+        .and_then(|v| v.to_str().ok());
+    if content_type.is_some_and(|ct| ct.contains("json") || ct.contains("xml")) {
         return Err(DownloadError::Request(
             "server returned an error document where audio was expected".into(),
         ));
+    }
+    if let Some(expected) = expected
+        && !content_type.is_some_and(|ct| ct.starts_with(expected))
+    {
+        return Err(DownloadError::NotTranscoded);
     }
     stream_to_file(resp, dest, on_progress, cancelled)
 }

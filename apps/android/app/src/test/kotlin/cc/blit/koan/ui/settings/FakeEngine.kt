@@ -53,6 +53,8 @@ fun settings(signedIn: Boolean = true, url: String = "https://music.example.com"
     downloadWorkers = 4u,
     cacheLimit = "",
     downloadAhead = null,
+    streamingQuality = "original",
+    opusKbps = 160u,
     cacheDir = "",
     cacheBytes = 0u,
     autoSync = true,

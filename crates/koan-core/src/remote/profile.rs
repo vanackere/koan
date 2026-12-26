@@ -19,6 +19,9 @@ pub const LINK: &str = "koanLink";
 /// the account's other devices sent down the link, commands relayed between
 /// them, handoff, and `/rest/koanCommand` for a device whose link is down.
 pub const DEVICES: &str = "koanDevices";
+/// OpenSubsonic extension for starting a transcode at a given position.
+/// `stream` accepts the position in `timeOffset`.
+pub const TRANSCODE: &str = "transcodeOffset";
 /// Invite links: `/rest/koanJoin` trades the token one carries for an API
 /// key. See `crate::invite`.
 pub const INVITE: &str = "koanInvite";

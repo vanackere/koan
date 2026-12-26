@@ -1,0 +1,1 @@
+- **Stream Opus copies to save mobile data.** On Android, go to Settings → Storage → Streaming quality and choose Original (the default), Opus on mobile data or Always Opus. Both Opus options let you choose the bitrate. Opus copies have a separate cache (`remote.opus_cache_limit`, 2 GB by default). Offlining a track still fetches the original.

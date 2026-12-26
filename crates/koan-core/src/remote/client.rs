@@ -882,6 +882,43 @@ impl SubsonicClient {
         self.fetch_to_file("download", track_id, dest, Some(patience), on_progress)
     }
 
+    /// Download an Opus copy of a track that the server encodes at about
+    /// `kbps`, as [`Self::download_with_progress`] does the original. Fails with
+    /// [`download::DownloadError::NotTranscoded`] when the response is not Ogg
+    /// audio, as when the server sends the original FLAC instead. An original
+    /// that is already an Ogg file is accepted.
+    pub fn download_opus(
+        &self,
+        track_id: &str,
+        kbps: u32,
+        dest: &Path,
+        cancelled: &dyn Fn() -> bool,
+        on_progress: impl Fn(u64, u64),
+    ) -> Result<(), SubsonicError> {
+        let url = format!("{}/rest/stream", self.auth.base_url);
+        let patience = download::Patience {
+            outage: &self.outage,
+            cancelled,
+        };
+        download::download_of_type(
+            dest,
+            Some("audio/ogg"),
+            download::DEFAULT_ATTEMPTS,
+            Some(patience),
+            || {
+                let mut params = self
+                    .auth_params()
+                    .map_err(|e| download::DownloadError::Request(e.to_string()))?;
+                params.insert("id".into(), track_id.to_string());
+                params.insert("format".into(), "opus".into());
+                params.insert("maxBitRate".into(), kbps.to_string());
+                Ok(self.downloader().get(&url).query(&params))
+            },
+            on_progress,
+        )?;
+        Ok(())
+    }
+
     /// Fetch a track through `/rest/stream` instead of `/rest/download`.
     ///
     /// `download` returns the untranscoded original and is what library sync

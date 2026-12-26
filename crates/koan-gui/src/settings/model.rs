@@ -941,6 +941,8 @@ mod tests {
             download_workers: 4,
             cache_limit: String::new(),
             download_ahead: Some(2),
+            streaming_quality: "original".into(),
+            opus_kbps: 160,
             preload_covers: false,
             cache_dir: String::new(),
             cache_bytes: 0,
