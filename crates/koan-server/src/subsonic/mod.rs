@@ -149,7 +149,8 @@ struct AppState {
     covers: Arc<crate::covers::Covers>,
     /// What `getIndexes`'s `lastModified` was last worked out from.
     last_modified: parking_lot::Mutex<Option<LibraryModified>>,
-    /// `ffmpeg`, where transcoding is on and it was found at startup.
+    /// Handles requests for a lower bitrate or another format when
+    /// transcoding is enabled.
     transcoder: Option<crate::transcode::Transcoder>,
     /// `server.url`: where an assistant reaches `/mcp`, and what `ping` gives
     /// clients to know the server by.
@@ -654,17 +655,7 @@ pub fn subsonic_router(
     let transcoder = cfg
         .subsonic
         .transcode
-        .then(|| {
-            let found = crate::transcode::Transcoder::find(&cfg.subsonic.ffmpeg);
-            if found.is_none() {
-                log::info!(
-                    "Subsonic: {} did not run, so clients asking for a lower bitrate get the original.",
-                    cfg.subsonic.ffmpeg
-                );
-            }
-            found
-        })
-        .flatten();
+        .then(|| crate::transcode::Transcoder::new(&cfg.subsonic.ffmpeg));
 
     let state = Arc::new(AppState {
         users,

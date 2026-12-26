@@ -1,9 +1,12 @@
-//! Lossy transcoding for Subsonic `stream`, through an `ffmpeg` subprocess.
+//! Lossy transcoding for Subsonic `stream`.
 //!
 //! A client asks for less than the original with `maxBitRate` (kbps) or
 //! `format`. Without either, or with `format=raw`, the original is served, as
-//! it always is from `download`. Where `ffmpeg` cannot be found the server
-//! serves originals and says so once at startup.
+//! it always is from `download`. The server encodes Opus with
+//! `koan_core::audio::opus_encode` and runs `ffmpeg` for MP3 and AAC.
+//! If `ffmpeg` fails to run or has neither encoder, the server logs this
+//! once at startup. It serves the original when the requested MP3 or AAC
+//! encoder is unavailable.
 //!
 //! A transcode has no length until it ends, so its response carries none
 //! unless the client asks for an estimate, and honours no Range. Clients seek
@@ -13,13 +16,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::Stdio;
 use std::sync::Arc;
 
 use parking_lot::Mutex;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio_stream::StreamExt;
+use tokio_stream::{Stream, StreamExt};
 
+use axum::body::Bytes;
 use axum::http::{StatusCode, header};
 use axum::response::Response;
 
@@ -168,22 +173,19 @@ pub struct Permits {
     _account: OwnedSemaphorePermit,
 }
 
-/// The `ffmpeg` the server transcodes with, found at startup, and the limits
-/// on how many it runs.
-pub struct Transcoder {
-    ffmpeg: PathBuf,
-    opus: bool,
+/// Streams chunks of a track as the encoder produces them.
+type Chunks = Pin<Box<dyn Stream<Item = std::io::Result<Bytes>> + Send>>;
+
+/// The `ffmpeg` executable and the MP3 and AAC encoders found at startup.
+struct Ffmpeg {
+    path: PathBuf,
     mp3: bool,
     aac: bool,
-    global: Arc<Semaphore>,
-    accounts: Mutex<HashMap<String, Arc<Semaphore>>>,
 }
 
-impl Transcoder {
-    /// The transcoder for `ffmpeg`, if it runs and has an encoder for at
-    /// least one of the codecs. Blocks for as long as `ffmpeg -encoders`
-    /// takes, so it is called once, at startup.
-    pub fn find(ffmpeg: &str) -> Option<Self> {
+impl Ffmpeg {
+    /// `None` when `ffmpeg` does not run or encodes neither format.
+    fn find(ffmpeg: &str) -> Option<Self> {
         let out = std::process::Command::new(ffmpeg)
             .args(["-hide_banner", "-encoders"])
             .stdin(Stdio::null())
@@ -193,27 +195,47 @@ impl Transcoder {
             .filter(|o| o.status.success())?;
         let listed = String::from_utf8_lossy(&out.stdout);
         let has = |name: &str| listed.split_whitespace().any(|w| w == name);
-        let (opus, mp3, aac) = (has("libopus"), has("libmp3lame"), has("aac"));
-        if !opus && !mp3 && !aac {
-            log::info!("Subsonic: {ffmpeg} has none of libopus, libmp3lame and aac.");
-            return None;
-        }
-        Some(Self {
-            ffmpeg: PathBuf::from(ffmpeg),
-            opus,
+        let (mp3, aac) = (has("libmp3lame"), has("aac"));
+        (mp3 || aac).then(|| Self {
+            path: PathBuf::from(ffmpeg),
             mp3,
             aac,
-            global: Arc::new(Semaphore::new(global_limit())),
-            accounts: Mutex::new(HashMap::new()),
         })
     }
+}
 
-    /// Whether this ffmpeg can encode to `codec`.
+/// Encoder availability and limits on concurrent transcodes.
+pub struct Transcoder {
+    ffmpeg: Option<Ffmpeg>,
+    global: Arc<Semaphore>,
+    accounts: Mutex<HashMap<String, Arc<Semaphore>>>,
+}
+
+impl Transcoder {
+    /// Use the built-in Opus encoder and check `ffmpeg` for MP3 and AAC
+    /// support. Call once at startup because `ffmpeg -encoders` blocks.
+    pub fn new(ffmpeg: &str) -> Self {
+        let found = Ffmpeg::find(ffmpeg);
+        if found.is_none() {
+            log::info!(
+                "Subsonic: {ffmpeg} failed to run or has neither an MP3 nor an AAC encoder. \
+                 The server will send the original file for MP3 and AAC requests. \
+                 Opus encoding is still available."
+            );
+        }
+        Self {
+            ffmpeg: found,
+            global: Arc::new(Semaphore::new(global_limit())),
+            accounts: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Whether this server can encode to `codec`.
     pub fn encodes(&self, codec: Codec) -> bool {
         match codec {
-            Codec::Opus => self.opus,
-            Codec::Mp3 => self.mp3,
-            Codec::Aac => self.aac,
+            Codec::Opus => true,
+            Codec::Mp3 => self.ffmpeg.as_ref().is_some_and(|f| f.mp3),
+            Codec::Aac => self.ffmpeg.as_ref().is_some_and(|f| f.aac),
         }
     }
 
@@ -233,37 +255,6 @@ impl Transcoder {
             _global: global,
             _account: account,
         })
-    }
-
-    fn args(path: &Path, plan: &Plan) -> Vec<std::ffi::OsString> {
-        let mut args: Vec<std::ffi::OsString> =
-            vec!["-nostdin".into(), "-loglevel".into(), "error".into()];
-        if plan.offset_secs > 0.0 {
-            args.extend(["-ss".into(), format!("{:.3}", plan.offset_secs).into()]);
-        }
-        args.extend(["-i".into(), path.as_os_str().to_owned()]);
-        // The first audio stream only: embedded cover art is a video stream.
-        args.extend([
-            "-map".into(),
-            "0:a:0".into(),
-            "-map_metadata".into(),
-            "-1".into(),
-        ]);
-        let (encoder, muxer) = match plan.codec {
-            Codec::Opus => ("libopus", "ogg"),
-            Codec::Mp3 => ("libmp3lame", "mp3"),
-            Codec::Aac => ("aac", "adts"),
-        };
-        args.extend([
-            "-c:a".into(),
-            encoder.into(),
-            "-b:a".into(),
-            format!("{}k", plan.kbps).into(),
-            "-f".into(),
-            muxer.into(),
-            "-".into(),
-        ]);
-        args
     }
 
     /// The headers a transcode would be sent with, for a HEAD request, which
@@ -290,13 +281,14 @@ impl Transcoder {
         builder.body(body).map_err(std::io::Error::other)
     }
 
-    /// The transcode of `path` as a response body, read from ffmpeg's stdout
-    /// as it encodes, or `None` when ffmpeg ends before encoding anything, for
-    /// the caller to serve the original instead.
+    /// Stream `path` as the encoder produces output. Return `None` if no
+    /// encoder is available or the first read yields no bytes. The caller
+    /// can then serve the original unless the client requested an offset.
     ///
-    /// The body owns the process and the permits: a client hanging up drops
-    /// it, which kills ffmpeg and frees the slot. With `length`, the body is
-    /// cut or padded with zeros to exactly that many bytes, since a client
+    /// The body holds the permits and the output stream. A disconnect
+    /// releases both permits and kills `ffmpeg` or stops the Opus encoder
+    /// on its next write. With `length`, the body
+    /// is cut or padded with zeros to exactly that many bytes, since a client
     /// that asked for an estimate was promised it.
     pub async fn stream(
         &self,
@@ -305,41 +297,25 @@ impl Transcoder {
         length: Option<u64>,
         permits: Permits,
     ) -> std::io::Result<Option<Response>> {
-        let mut child = tokio::process::Command::new(&self.ffmpeg)
-            .args(Self::args(path, plan))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| std::io::Error::other("ffmpeg has no stdout"))?;
-        let stderr = child.stderr.take().map(|s| tokio::spawn(stderr_tail(s)));
-        let shown = path.display().to_string();
-        let mut chunks = tokio_util::io::ReaderStream::with_capacity(stdout, 64 * 1024);
-
+        let mut chunks = match (plan.codec, &self.ffmpeg) {
+            (Codec::Opus, _) => opus_chunks(path, plan),
+            (_, Some(ffmpeg)) => ffmpeg.chunks(path, plan)?,
+            (_, None) => return Ok(None),
+        };
         let first = match chunks.next().await {
             Some(Ok(chunk)) if !chunk.is_empty() => chunk,
-            _ => {
-                let status = child.wait().await.ok();
-                let errors = match stderr {
-                    Some(task) => task.await.unwrap_or_default(),
-                    None => String::new(),
+            nothing => {
+                let why = match nothing {
+                    Some(Err(e)) => e.to_string(),
+                    _ => "the encoder ended".into(),
                 };
-                log::warn!(
-                    "transcode of {shown} produced nothing ({}), serving the original: {}",
-                    status.map_or("not waited".into(), |s| s.to_string()),
-                    errors.trim()
-                );
+                log::warn!("transcode of {} produced no output: {why}", path.display());
                 return Ok(None);
             }
         };
 
         let body = async_stream::stream! {
             let _permits = permits;
-            let mut child = child;
             let mut sent: u64 = 0;
             let mut pending = Some(first);
             loop {
@@ -368,6 +344,130 @@ impl Transcoder {
                 sent += chunk.len() as u64;
                 yield Ok::<_, std::io::Error>(chunk);
             }
+            if let Some(n) = length {
+                while sent < n {
+                    let pad = (n - sent).min(64 * 1024) as usize;
+                    sent += pad as u64;
+                    yield Ok(Bytes::from(vec![0u8; pad]));
+                }
+            }
+        };
+        Self::response(plan, length, axum::body::Body::from_stream(body)).map(Some)
+    }
+}
+
+/// Maximum number of Ogg pages queued for a slow client. Each audio page
+/// holds up to a second of music. The encoder waits when the queue is full.
+const PAGES_AHEAD: usize = 16;
+
+/// Send each page to the response. A write fails and stops the encoder
+/// once the response drops the receiver.
+struct Pages(tokio::sync::mpsc::Sender<std::io::Result<Bytes>>);
+
+impl std::io::Write for Pages {
+    fn write(&mut self, page: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .blocking_send(Ok(Bytes::copy_from_slice(page)))
+            .map_err(|_| std::io::ErrorKind::BrokenPipe)?;
+        Ok(page.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Encode `path` to Opus on a blocking thread. Report errors and panics
+/// through the stream. Once the response starts, an error interrupts the
+/// transfer so the client can tell that the track is incomplete.
+fn opus_chunks(path: &Path, plan: &Plan) -> Chunks {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(PAGES_AHEAD);
+    let path = path.to_owned();
+    let (kbps, start_ms) = (plan.kbps, (plan.offset_secs * 1000.0) as u64);
+    tokio::task::spawn_blocking(move || {
+        use koan_core::audio::opus_encode::{EncodeError, encode_ogg_opus};
+        let mut pages = Pages(tx.clone());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            encode_ogg_opus(&path, kbps, start_ms, &mut pages)
+        }));
+        let error = match result {
+            Ok(Ok(())) => return,
+            // The receiver is gone, so there's no one to notify.
+            Ok(Err(EncodeError::Output(_))) => return,
+            Ok(Err(e)) => e.to_string(),
+            Err(_) => "the Opus encoder panicked".into(),
+        };
+        log::warn!("transcode of {} failed: {error}", path.display());
+        let _ = tx.blocking_send(Err(std::io::Error::other(error)));
+    });
+    Box::pin(async_stream::stream! {
+        while let Some(page) = rx.recv().await {
+            yield page;
+        }
+    })
+}
+
+impl Ffmpeg {
+    /// The `ffmpeg` encoder and container for `codec`, or `None` for Opus.
+    fn target(codec: Codec) -> Option<(&'static str, &'static str)> {
+        match codec {
+            Codec::Opus => None,
+            Codec::Mp3 => Some(("libmp3lame", "mp3")),
+            Codec::Aac => Some(("aac", "adts")),
+        }
+    }
+
+    fn args(path: &Path, plan: &Plan) -> Option<Vec<std::ffi::OsString>> {
+        let (encoder, muxer) = Self::target(plan.codec)?;
+        let mut args: Vec<std::ffi::OsString> =
+            vec!["-nostdin".into(), "-loglevel".into(), "error".into()];
+        if plan.offset_secs > 0.0 {
+            args.extend(["-ss".into(), format!("{:.3}", plan.offset_secs).into()]);
+        }
+        args.extend(["-i".into(), path.as_os_str().to_owned()]);
+        // The first audio stream only: embedded cover art is a video stream.
+        args.extend([
+            "-map".into(),
+            "0:a:0".into(),
+            "-map_metadata".into(),
+            "-1".into(),
+        ]);
+        args.extend([
+            "-c:a".into(),
+            encoder.into(),
+            "-b:a".into(),
+            format!("{}k", plan.kbps).into(),
+            "-f".into(),
+            muxer.into(),
+            "-".into(),
+        ]);
+        Some(args)
+    }
+
+    /// Stream `ffmpeg`'s standard output as it encodes `path`. Dropping
+    /// the stream kills the subprocess.
+    fn chunks(&self, path: &Path, plan: &Plan) -> std::io::Result<Chunks> {
+        let args = Self::args(path, plan).ok_or_else(|| {
+            std::io::Error::other("the server does not use ffmpeg for this format")
+        })?;
+        let mut child = tokio::process::Command::new(&self.path)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("ffmpeg has no stdout"))?;
+        let stderr = child.stderr.take().map(|s| tokio::spawn(stderr_tail(s)));
+        let shown = path.display().to_string();
+        let mut chunks = tokio_util::io::ReaderStream::with_capacity(stdout, 64 * 1024);
+        Ok(Box::pin(async_stream::stream! {
+            while let Some(chunk) = chunks.next().await {
+                yield chunk;
+            }
             // ffmpeg closed its output by itself; a hang-up never gets here.
             if let Ok(status) = child.wait().await
                 && !status.success()
@@ -378,15 +478,7 @@ impl Transcoder {
                 };
                 log::warn!("transcode of {shown} failed ({status}): {}", errors.trim());
             }
-            if let Some(n) = length {
-                while sent < n {
-                    let pad = (n - sent).min(64 * 1024) as usize;
-                    sent += pad as u64;
-                    yield Ok(axum::body::Bytes::from(vec![0u8; pad]));
-                }
-            }
-        };
-        Self::response(plan, length, axum::body::Body::from_stream(body)).map(Some)
+        }))
     }
 }
 
@@ -507,7 +599,8 @@ mod tests {
             kbps: 128,
             offset_secs: 0.0,
         };
-        let args: Vec<String> = Transcoder::args(Path::new("/m/a.flac"), &plan)
+        let args: Vec<String> = Ffmpeg::args(Path::new("/m/a.flac"), &plan)
+            .unwrap()
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
@@ -541,7 +634,8 @@ mod tests {
             kbps: 128,
             offset_secs: 30.0,
         };
-        let args: Vec<String> = Transcoder::args(Path::new("/m/a.flac"), &plan)
+        let args: Vec<String> = Ffmpeg::args(Path::new("/m/a.flac"), &plan)
+            .unwrap()
             .into_iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
@@ -568,10 +662,7 @@ mod tests {
 
     fn transcoder(global: usize) -> Transcoder {
         Transcoder {
-            ffmpeg: PathBuf::from("ffmpeg"),
-            opus: true,
-            mp3: true,
-            aac: true,
+            ffmpeg: None,
             global: Arc::new(Semaphore::new(global)),
             accounts: Mutex::new(HashMap::new()),
         }
@@ -598,44 +689,74 @@ mod tests {
         assert!(t.permits("c").is_some());
     }
 
-    /// A real ffmpeg, where one is installed with the encoders.
-    fn real() -> Option<Transcoder> {
-        Transcoder::find("ffmpeg")
+    /// Two seconds of silence, as 16-bit mono WAV at 44.1 kHz.
+    fn silence(dir: &Path) -> PathBuf {
+        const RATE: u32 = 44_100;
+        let data = RATE * 2 * 2;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + data).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1, 0, 1, 0]);
+        wav.extend(RATE.to_le_bytes());
+        wav.extend((RATE * 2).to_le_bytes());
+        wav.extend([2, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend(data.to_le_bytes());
+        wav.resize(wav.len() + data as usize, 0);
+        let path = dir.join("silence.wav");
+        std::fs::write(&path, wav).unwrap();
+        path
     }
 
-    fn sine(dir: &Path) -> Option<PathBuf> {
-        let path = dir.join("sine.flac");
-        std::process::Command::new("ffmpeg")
-            .args(["-nostdin", "-loglevel", "error", "-f", "lavfi", "-i"])
-            .arg("sine=frequency=440:duration=2")
-            .arg(&path)
-            .status()
-            .ok()?
-            .success()
-            .then_some(path)
+    fn opus(kbps: u32) -> Plan {
+        Plan {
+            codec: Codec::Opus,
+            kbps,
+            offset_secs: 0.0,
+        }
     }
 
-    async fn body_len(resp: Response) -> usize {
-        axum::body::to_bytes(resp.into_body(), usize::MAX)
+    async fn body(resp: Response) -> Result<Bytes, axum::Error> {
+        axum::body::to_bytes(resp.into_body(), usize::MAX).await
+    }
+
+    #[tokio::test]
+    async fn opus_is_encoded_without_ffmpeg() {
+        let t = transcoder(16);
+        assert!(t.encodes(Codec::Opus));
+        assert!(!t.encodes(Codec::Mp3) && !t.encodes(Codec::Aac));
+        let dir = tempfile::tempdir().unwrap();
+        let resp = t
+            .stream(
+                &silence(dir.path()),
+                &opus(64),
+                None,
+                t.permits("a").unwrap(),
+            )
             .await
             .unwrap()
-            .len()
+            .unwrap();
+        assert_eq!(resp.headers()[header::CONTENT_TYPE], "audio/ogg");
+        let encoded = body(resp).await.unwrap();
+        assert!(encoded.starts_with(b"OggS"));
+        let path = dir.path().join("encoded.opus");
+        std::fs::write(&path, encoded).unwrap();
+        let info = koan_core::audio::buffer::probe_file(&path).unwrap();
+        assert_eq!(info.codec, "Opus");
+        // The probe counts the few milliseconds the decoder skips first.
+        assert!((2000..2010).contains(&info.duration_ms));
     }
 
     #[tokio::test]
     async fn a_promised_length_is_met_exactly() {
-        let Some(t) = real() else { return };
+        let t = transcoder(16);
         let dir = tempfile::tempdir().unwrap();
-        let Some(path) = sine(dir.path()) else { return };
-        let plan = Plan {
-            codec: if t.opus { Codec::Opus } else { Codec::Mp3 },
-            kbps: 64,
-            offset_secs: 0.0,
-        };
-        for promised in [1_000u64, 1_000_000] {
+        let path = silence(dir.path());
+        for promised in [100u64, 1_000_000] {
             let permits = t.permits("a").unwrap();
             let resp = t
-                .stream(&path, &plan, Some(promised), permits)
+                .stream(&path, &opus(64), Some(promised), permits)
                 .await
                 .unwrap()
                 .unwrap();
@@ -643,24 +764,19 @@ mod tests {
                 resp.headers()[header::CONTENT_LENGTH],
                 promised.to_string().as_str()
             );
-            assert_eq!(body_len(resp).await as u64, promised);
+            assert_eq!(body(resp).await.unwrap().len() as u64, promised);
         }
     }
 
     #[tokio::test]
-    async fn a_file_ffmpeg_cannot_read_falls_back_to_the_original() {
-        let Some(t) = real() else { return };
+    async fn a_file_that_cannot_be_encoded_falls_back_to_the_original() {
+        let t = transcoder(16);
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("junk.flac");
         std::fs::write(&path, b"not audio").unwrap();
-        let plan = Plan {
-            codec: if t.opus { Codec::Opus } else { Codec::Mp3 },
-            kbps: 64,
-            offset_secs: 0.0,
-        };
         let permits = t.permits("a").unwrap();
         assert!(
-            t.stream(&path, &plan, None, permits)
+            t.stream(&path, &opus(64), None, permits)
                 .await
                 .unwrap()
                 .is_none()

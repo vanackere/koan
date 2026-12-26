@@ -1266,7 +1266,7 @@ fn decode_single(
 
 /// How far before a seek's target Opus starts decoding, for its decoder to
 /// converge before anything is heard (RFC 7845 recommends at least 80 ms).
-const OPUS_PREROLL_MS: u64 = 80;
+pub(crate) const OPUS_PREROLL_MS: u64 = 80;
 
 /// Interleaved sample offset of a seek's landing point.
 ///

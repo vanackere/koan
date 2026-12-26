@@ -750,8 +750,9 @@ pub struct SubsonicConfig {
     /// Transcode `stream` for clients that ask for a lower bitrate or another
     /// format. Off, every client gets the original file.
     pub transcode: bool,
-    /// The `ffmpeg` transcoding runs, by name on `PATH` or by path. Without
-    /// one, originals are served.
+    /// Name on `PATH` or path to the `ffmpeg` executable for MP3 and AAC.
+    /// If `ffmpeg` lacks the requested encoder or cannot run, the server
+    /// sends the original file. The server encodes Opus itself.
     pub ffmpeg: String,
 }
 
