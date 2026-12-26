@@ -6,9 +6,7 @@
 use std::time::Instant;
 
 use koan_kit::app::*;
-use koan_runtime::{
-    DspOverview, NowPlaying, OutputChoice, PlayState, RepeatMode, SleepTimer, StreamFormat,
-};
+use koan_runtime::{DspOverview, NowPlaying, OutputChoice, RepeatMode, SleepTimer, StreamFormat};
 
 use crate::components::{
     Badge, BarControl, Button, Cover, CoverArt, Glide, Level, Menu as ThemeMenu, MenuEntry,
@@ -320,7 +318,7 @@ impl Transport {
                 })
             }
             Menu::Output => {
-                self.ask_outputs(cx);
+                ask_outputs(cx);
                 let view = self.output_view(cx);
                 ThemeMenu::build(window, cx, |menu, _, _| output_menu(menu, &view))
             }
@@ -329,27 +327,6 @@ impl Transport {
                 ThemeMenu::build(window, cx, move |menu, _, _| eq_menu(menu, &eq))
             }
         })
-    }
-
-    /// The device in view lists what it plays through again as its output
-    /// menu opens: this one searches the network for renderers and lists its
-    /// audio devices, off the main thread; a device controlled is asked over
-    /// the link. What moves arrives in the Outputs and Renderers slices.
-    fn ask_outputs(&self, cx: &mut Context<Self>) {
-        let engine = engine(cx);
-        if self.devices.read(cx).0.target.is_some() {
-            cx.background_executor()
-                .spawn(engine.refresh_controlled_outputs())
-                .detach();
-        } else {
-            let refresh = engine.clone().refresh_outputs();
-            cx.background_executor()
-                .spawn(async move {
-                    engine.search_renderers();
-                    refresh.await;
-                })
-                .detach();
-        }
     }
 
     /// What the output menu shows, read now.
@@ -537,6 +514,37 @@ impl Transport {
     }
 }
 
+/// The device in view lists what it plays through again as an output menu
+/// opens: this one searches the network for renderers and lists its audio
+/// devices, off the main thread; a device controlled is asked over the link.
+/// What moves arrives in the Outputs and Renderers slices.
+pub fn ask_outputs(cx: &App) {
+    let engine = engine(cx);
+    if cx.global::<Mirror>().devices.read(cx).0.target.is_some() {
+        cx.background_executor()
+            .spawn(engine.refresh_controlled_outputs())
+            .detach();
+    } else {
+        let refresh = engine.clone().refresh_outputs();
+        cx.background_executor()
+            .spawn(async move {
+                engine.search_renderers();
+                refresh.await;
+            })
+            .detach();
+    }
+}
+
+/// What an output's EQ is called in a list of them.
+pub fn preset_name(output: &koan_runtime::OutputInfo) -> String {
+    match (&output.preset, output.unsaved) {
+        (Some(preset), true) => format!("{preset}, edited"),
+        (Some(preset), false) => preset.clone(),
+        (None, true) => "unsaved".into(),
+        (None, false) => "flat".into(),
+    }
+}
+
 fn sleep_menu(menu: ThemeMenu, sleeping: bool) -> ThemeMenu {
     let timer = |label: &'static str, timer: SleepTimer| {
         MenuEntry::new(label).on_click(move |_, _, cx| {
@@ -609,12 +617,6 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
             crate::settings::open_eq(Some(id.clone()), cx);
         })
     };
-    let preset = |o: &koan_runtime::OutputInfo| match (&o.preset, o.unsaved) {
-        (Some(preset), true) => format!("{preset}, edited"),
-        (Some(preset), false) => preset.clone(),
-        (None, true) => "unsaved".into(),
-        (None, false) => "flat".into(),
-    };
     let here = outputs.owner.is_none();
     if let Some(owner) = &outputs.owner {
         menu = menu.item(MenuEntry::data(format!("on {owner}")).disabled(true));
@@ -635,7 +637,7 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
         let detail = if busy {
             "in use by another app".to_owned()
         } else {
-            preset(device)
+            preset_name(device)
         };
         let shaped = device.preset.is_some() || device.unsaved;
         menu = menu.item(choice(
@@ -670,7 +672,7 @@ fn output_menu(menu: ThemeMenu, view: &OutputView) -> ThemeMenu {
                 } else {
                     &renderer.detail
                 };
-                format!("{} · {made}", preset(renderer))
+                format!("{} · {made}", preset_name(renderer))
             }
         };
         let shaped = renderer.preset.is_some() || renderer.unsaved;
@@ -905,11 +907,7 @@ impl Render for Transport {
         let entry = now.entry.as_ref();
         self.scale = window.scale_factor();
         self.cover = covers::art(entry.and_then(|e| e.album_id), COVER, self.scale, cx);
-        // A skip to a track still arriving reports `Stopped` while it waits,
-        // and opens playing: it is playing, so play and pause do not fold
-        // back and forth for it.
-        let playing =
-            now.state == PlayState::Playing || (now.state == PlayState::Stopped && now.waiting);
+        let playing = crate::mirror::playing(&now);
         let left = Stack::row()
             .space(Space::M)
             .flex_1()

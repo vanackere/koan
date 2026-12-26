@@ -84,14 +84,26 @@ mimalloc = "3.7"
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3.2", features = [
+  "NSAccessibilityProtocols",
   "NSApplication",
+  "NSButton",
+  "NSCell",
+  "NSControl",
+  "NSFont",
+  "NSFontDescriptor",
   "NSImage",
+  "NSImageView",
   "NSMenu",
   "NSMenuItem",
   "NSResponder",
   "NSRunningApplication",
+  "NSSlider",
   "NSStatusBar",
+  "NSStatusBarButton",
   "NSStatusItem",
+  "NSText",
+  "NSTextField",
+  "NSView",
 ] }
 objc2-foundation = { version = "0.3.2", features = ["NSData", "NSError", "NSGeometry", "NSString", "NSURL"] }
 
@@ -100,7 +112,7 @@ objc2-foundation = { version = "0.3.2", features = ["NSData", "NSError", "NSGeom
 # The app's Swift (push, App Attest) drives the same engine, through the
 # uniffi bindings linked into this library.
 koan-ffi = { path = "../koan-ffi" }
-gpui_ios = { package = "gpui-koan-ios", git = "https://github.com/radiosilence/gpui", rev = "a912c91fdc95e56ed2db20898e8f3af505e2db52" }
+gpui_ios = { package = "gpui-koan-ios", git = "https://github.com/radiosilence/gpui", rev = "f0c4f960ec7dca48ea2db5048bf7830bdf26adc0" }
 objc2 = "0.6"
 objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "UIApplication", "UIDevice", "UIResponder"] }
 objc2-avf-audio = { version = "0.3.2", default-features = false, features = [
