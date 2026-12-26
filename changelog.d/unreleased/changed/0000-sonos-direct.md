@@ -1,0 +1,1 @@
+- **Sonos playback can start sooner and use less data on your device.** When speakers fetch tracks directly from your kōan server, kōan no longer waits for a local copy. It still downloads tracks that need EQ or conversion or that speakers cannot fetch.

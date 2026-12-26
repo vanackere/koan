@@ -13,10 +13,13 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 
+use crate::audio::buffer::StreamInfo;
+use crate::db::queries::TrackRow;
 use crate::db::{pool, queries};
 use crate::helpers;
 use crate::remote::client::{SubsonicAuth, SubsonicShare};
 use crate::remote::profile::{self, ServerProfile};
+use crate::upnp::sonos::Sonos;
 
 /// How long to wait for the server before using the local file. A longer wait
 /// delays the start of playback.
@@ -45,8 +48,126 @@ pub struct Offer {
     pub mime: String,
 }
 
+/// The library's metadata for the server's copy of a track.
+#[derive(Clone, Debug)]
+pub struct Facts {
+    /// The extension of the file's container.
+    pub extension: &'static str,
+    pub info: StreamInfo,
+}
+
+impl Facts {
+    /// Return `None` for a local library file, a missing remote ID or
+    /// insufficient metadata to check playback. A cached download does
+    /// not rule out direct playback.
+    fn of(row: &TrackRow) -> Option<Self> {
+        if row.path.is_some() || row.remote_id.is_none() {
+            return None;
+        }
+        let codec = row.codec.clone()?;
+        let (extension, lossless) = match codec.to_ascii_lowercase().as_str() {
+            "flac" => ("flac", true),
+            "alac" => ("m4a", true),
+            "wav" => ("wav", true),
+            "aiff" => ("aiff", true),
+            "mp3" => ("mp3", false),
+            "aac" => ("m4a", false),
+            "vorbis" => ("ogg", false),
+            _ => return None,
+        };
+        let bit_depth = row.bit_depth.and_then(|b| u16::try_from(b).ok());
+        if lossless && bit_depth.is_none() {
+            return None;
+        }
+        Some(Self {
+            extension,
+            info: StreamInfo {
+                codec,
+                sample_rate: u32::try_from(row.sample_rate?).ok().filter(|r| *r > 0)?,
+                channels: u16::try_from(row.channels?).ok().filter(|c| *c > 0)?,
+                bit_depth,
+                bitrate_kbps: row.bitrate.and_then(|b| u32::try_from(b).ok()),
+                duration_ms: row.duration_ms.and_then(|d| u64::try_from(d).ok())?,
+            },
+        })
+    }
+}
+
+/// Cache which tracks the speaker can play from the server without a
+/// download to this device. Each speaker connection has its own cache.
+pub struct Direct {
+    source: Arc<dyn Source>,
+    speaker: Sonos,
+    /// Metadata for each track checked so far. `None` rules out direct
+    /// playback, so this device needs a local copy.
+    known: Mutex<HashMap<i64, Option<Facts>>>,
+}
+
+impl std::fmt::Debug for Direct {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Direct")
+            .field("speaker", &self.speaker.player)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Direct {
+    pub(crate) fn new(source: Arc<dyn Source>, speaker: Sonos) -> Self {
+        Self {
+            source,
+            speaker,
+            known: Mutex::default(),
+        }
+    }
+
+    /// Return metadata for the tracks the speaker can play directly.
+    pub fn facts(&self, tracks: &[i64]) -> HashMap<i64, Facts> {
+        let unknown: Vec<i64> = {
+            let known = self.known.lock();
+            let unknown = tracks.iter().filter(|t| !known.contains_key(t));
+            unknown.copied().collect()
+        };
+        if !unknown.is_empty() {
+            let mut found = self.source.facts(&unknown);
+            let mut known = self.known.lock();
+            for track in unknown {
+                let facts = found.remove(&track).filter(|f| self.plays(f));
+                known.entry(track).or_insert(facts);
+            }
+        }
+        let known = self.known.lock();
+        tracks
+            .iter()
+            .filter_map(|track| Some((*track, known.get(track)?.clone()?)))
+            .collect()
+    }
+
+    fn plays(&self, facts: &Facts) -> bool {
+        let Facts { extension, info } = facts;
+        crate::upnp::sonos::mime_for(extension).is_some()
+            && self
+                .speaker
+                .refuses(extension, info.sample_rate, info.channels, info.bit_depth)
+                .is_none()
+    }
+
+    /// Rule out direct playback for `track` because the renderer has no
+    /// usable server URL. This device now needs a local copy.
+    pub fn refuse(&self, track: i64) {
+        self.known.lock().insert(track, None);
+    }
+
+    /// Clear all cached results so the next lookup retries refused tracks.
+    pub(crate) fn retry(&self) {
+        self.known.lock().clear();
+    }
+}
+
 /// A source a renderer can use instead of this device.
 pub trait Source: Send + Sync {
+    /// Return library metadata for the server's files. Omit tracks that
+    /// this device must serve.
+    fn facts(&self, tracks: &[i64]) -> HashMap<i64, Facts>;
     /// Returns an offer for library track `track`, `Ok(None)` if this device
     /// must serve it, or an error if the lookup fails.
     fn offer(&self, track: i64) -> Result<Option<Offer>, String>;
@@ -70,6 +191,31 @@ pub fn loggable(uri: &str) -> &str {
 pub struct Server;
 
 impl Source for Server {
+    fn facts(&self, tracks: &[i64]) -> HashMap<i64, Facts> {
+        let cfg = crate::config::Config::cached();
+        // If the server profile is unknown, let `offer` check whether
+        // the server supports unlisted shares.
+        let offers = helpers::subsonic_client(&cfg).is_some_and(|client| {
+            profile::probed(client.auth()).is_none_or(|p| p.offers(profile::UNLISTED_SHARES))
+        });
+        if !offers {
+            return HashMap::new();
+        }
+        let rows = pool::shared()
+            .get()
+            .and_then(|db| queries::tracks_by_ids(&db.conn, tracks));
+        match rows {
+            Ok(rows) => rows
+                .iter()
+                .filter_map(|row| Some((row.id, Facts::of(row)?)))
+                .collect(),
+            Err(e) => {
+                log::warn!("media: could not read track metadata from the library: {e}");
+                HashMap::new()
+            }
+        }
+    }
+
     fn offer(&self, track: i64) -> Result<Option<Offer>, String> {
         if helpers::server_cut_off() || crate::remote::offline::active() {
             return Ok(None);
@@ -383,6 +529,51 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_track_plays_direct_only_if_its_format_is_known_and_no_file_is_here() {
+        let row = TrackRow {
+            id: 1,
+            album_id: None,
+            artist_id: None,
+            album_artist_id: None,
+            artist_name: String::new(),
+            album_artist_name: String::new(),
+            album_title: String::new(),
+            disc: None,
+            track_number: None,
+            title: String::new(),
+            duration_ms: Some(200_000),
+            path: None,
+            codec: Some("FLAC".into()),
+            sample_rate: Some(44_100),
+            bit_depth: Some(16),
+            channels: Some(2),
+            bitrate: Some(900),
+            genre: None,
+            source: "remote".into(),
+            remote_id: Some("r1".into()),
+            cached_path: None,
+        };
+        let facts = |change: &dyn Fn(&mut TrackRow)| {
+            let mut row = row.clone();
+            change(&mut row);
+            Facts::of(&row).map(|f| f.extension)
+        };
+        assert_eq!(facts(&|_| {}), Some("flac"));
+        assert_eq!(facts(&|r| r.codec = Some("ALAC".into())), Some("m4a"));
+        let mp3 = |r: &mut TrackRow| {
+            r.codec = Some("MP3".into());
+            r.bit_depth = None;
+        };
+        assert_eq!(facts(&mp3), Some("mp3"), "MP3 has no bit depth");
+
+        assert_eq!(facts(&|r| r.bit_depth = None), None);
+        assert_eq!(facts(&|r| r.sample_rate = None), None);
+        assert_eq!(facts(&|r| r.codec = Some("Opus".into())), None);
+        assert_eq!(facts(&|r| r.path = Some("/music/a.flac".into())), None);
+        assert_eq!(facts(&|r| r.remote_id = None), None);
+    }
+
     /// Waits for `go`, then returns an offer or a timeout error.
     #[derive(Default)]
     struct Slow {
@@ -393,6 +584,10 @@ mod tests {
     }
 
     impl Source for Slow {
+        fn facts(&self, _: &[i64]) -> HashMap<i64, Facts> {
+            HashMap::new()
+        }
+
         fn offer(&self, track: i64) -> Result<Option<Offer>, String> {
             self.asked.fetch_add(1, Ordering::SeqCst);
             while !self.go.load(Ordering::SeqCst) {

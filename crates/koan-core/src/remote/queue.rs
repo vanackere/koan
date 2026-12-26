@@ -147,7 +147,7 @@ fn retry_server_now() {
 fn cursor_download(state: &SharedPlayerState) -> Option<(i64, QueueItemId)> {
     let id = state.cursor()?;
     let item = state.get_item(id)?;
-    if item.state != ItemState::Pending {
+    if item.state != ItemState::Pending || state.plays_direct(id).is_some() {
         return None;
     }
     Some((item.db_id?, id))
@@ -798,8 +798,7 @@ fn follow_playlist(inner: Arc<Inner>) {
         }
         if current != last_cursor {
             last_cursor = current;
-            let jumped_to_unfetched =
-                current.is_some_and(|id| inner.state.item_state(id) == Some(ItemState::Pending));
+            let jumped_to_unfetched = cursor_download(&inner.state).is_some();
             inner.has_work.notify_all();
             if let Some(cursor_id) = current {
                 // A track chosen while the server was thought out of reach
