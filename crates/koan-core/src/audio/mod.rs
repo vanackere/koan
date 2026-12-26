@@ -23,6 +23,7 @@ pub mod fade;
 #[cfg_attr(not(any(target_os = "ios", target_os = "tvos")), allow(dead_code))]
 pub mod ios_backend;
 pub mod opus;
+pub mod opus_encode;
 pub mod replaygain;
 pub mod streaming;
 #[cfg(target_os = "tvos")]

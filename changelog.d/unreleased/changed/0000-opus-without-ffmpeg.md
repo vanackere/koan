@@ -1,0 +1,1 @@
+- **Subsonic clients can stream Opus without `ffmpeg`.** The server encodes Opus itself. It still needs `ffmpeg` to encode MP3 and AAC.

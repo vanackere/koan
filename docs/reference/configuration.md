@@ -439,16 +439,20 @@ enabled = false               # serve /rest/* on the main port (default: false)
 port = 4040                   # also serve it on a port of its own (default: none)
 username = "koan"             # the shared secret's username (default: koan)
 transcode = true              # transcode stream for clients that ask (default: true)
-ffmpeg = "ffmpeg"             # the ffmpeg transcoding runs, on PATH or a path (default: ffmpeg)
+ffmpeg = "ffmpeg"             # MP3 and AAC encoder, by name on PATH or by path (default: ffmpeg)
 ```
 
 `koan subsonic setup` enables it and generates a shared secret, written to `config.local.toml` and printed once. The secret signs in as `username` with `user` rights, for a client that has no account of its own; `koan play --server` streams with it. It is generated rather than chosen because Subsonic token auth sends `md5(secret + salt)` with every request, and a captured digest of a human-chosen password can be cracked offline.
 
-A client that asks `stream` for a `maxBitRate` below the file's bitrate, or for `format=opus`, `format=mp3` or `format=aac` (also `m4a`), gets a transcode made by `ffmpeg`: Opus unless another format was asked for, at the requested bitrate or 128 kbps (Opus) and 192 kbps (MP3, AAC). AAC is AAC-LC from ffmpeg's built-in encoder, sent as ADTS (`audio/aac`); a file already in the requested format and within the limit is sent as it is. `format=raw`, and `download`, always return the original.
+For local or cached files, `stream` transcodes when the file exceeds `maxBitRate` or the client requests a different supported format. The server treats an unknown bitrate as over the limit. The default format is Opus. Clients can request `format=opus`, `format=mp3`, `format=aac` or `format=m4a` (an alias for AAC). The server encodes Opus itself and uses `ffmpeg` for MP3 and AAC. The built-in `aac` encoder in `ffmpeg` produces AAC-LC, which the server sends as ADTS (`audio/aac`).
+
+The server limits the requested bitrate to 16–256 kbps for Opus, 32–320 kbps for MP3 and 64–320 kbps for AAC. Without a bitrate limit, it uses 128 kbps for Opus and 192 kbps for MP3 and AAC. If the file already matches the requested format and meets the limit, the server sends the original. `format=raw` and `download` always return the original.
 
 A transcode has no length until it ends, so it is sent without one, unless the client passes `estimateContentLength=true` (the body is then cut or padded to the bitrate times the duration), and without Range support; clients seek with `timeOffset`, offered as the OpenSubsonic `transcodeOffset` extension.
 
-The server runs at most one transcode per CPU core and three per account; beyond that, and whenever ffmpeg produces nothing, the original is served. Where `ffmpeg` does not run or has none of `libopus`, `libmp3lame` and `aac`, the server logs it once at startup and serves originals. The container image includes it.
+The server allows three concurrent transcodes per account. The server-wide limit is the number of available CPU threads, with a minimum of two. If the server cannot determine that number, it uses two. If either limit is reached or the encoder produces no output, the server sends the original. For a positive `timeOffset`, it returns an error instead.
+
+If `ffmpeg` fails to run or lists neither `libmp3lame` nor `aac`, the server logs this once at startup. The server sends the original whenever the requested MP3 or AAC encoder is unavailable. The container image includes `ffmpeg`.
 
 ---
 

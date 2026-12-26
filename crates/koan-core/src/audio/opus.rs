@@ -126,6 +126,11 @@ impl OpusBridge {
         self.channels
     }
 
+    /// Samples per channel that a decoder drops from the start of the stream.
+    pub fn pre_skip(&self) -> u32 {
+        self.pre_skip
+    }
+
     /// Decode one Symphonia packet. Returns a slice of interleaved f32 PCM
     /// samples, or an empty slice for header/comment packets.
     ///
