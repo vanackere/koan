@@ -1184,7 +1184,7 @@ fn decode_single(
 
         // Decode the packet — either via Opus bridge or Symphonia codec.
         let samples: &[f32] = if let Some(ref mut opus) = opus_bridge {
-            match opus.decode_packet(&packet.data) {
+            match opus.decode_packet(&packet) {
                 Ok(s) => s,
                 Err(e) => {
                     log::warn!("opus decode error (skipping packet): {}", e);

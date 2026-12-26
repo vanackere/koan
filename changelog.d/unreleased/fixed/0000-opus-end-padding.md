@@ -1,0 +1,1 @@
+- **The player skips padding at the end of Opus tracks.** On gapless albums, the encoder's padding could leave an audible pause between tracks, sometimes as long as 20 ms.

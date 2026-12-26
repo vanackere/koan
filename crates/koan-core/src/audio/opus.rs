@@ -9,6 +9,7 @@
 use opus_rs::OpusDecoder;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use symphonia::core::codecs::audio::AudioCodecParameters;
+use symphonia::core::packet::Packet;
 
 /// The longest Opus frame, 120 ms at 48 kHz, in samples per channel.
 const MAX_FRAME: usize = 5760;
@@ -128,9 +129,16 @@ impl OpusBridge {
     /// Decode one Symphonia packet. Returns a slice of interleaved f32 PCM
     /// samples, or an empty slice for header/comment packets.
     ///
-    /// Handles pre-skip trimming: the first N samples (per Opus spec) are
-    /// silently discarded.
-    pub fn decode_packet(&mut self, data: &[u8]) -> Result<&[f32], OpusError> {
+    /// Skips `pre_skip` samples per channel at the start of the stream.
+    /// Drops `trim_end` samples per channel from the end of each packet.
+    /// An encoder can pad the last frame to its full duration (e.g. 20 ms).
+    /// Playing that padding can leave an audible gap between tracks.
+    pub fn decode_packet(&mut self, packet: &Packet) -> Result<&[f32], OpusError> {
+        let padding = usize::try_from(packet.trim_end.get()).unwrap_or(0);
+        self.decode(&packet.data, padding)
+    }
+
+    fn decode(&mut self, data: &[u8], padding: usize) -> Result<&[f32], OpusError> {
         if is_header_packet(data) {
             return Ok(&[]);
         }
@@ -153,24 +161,24 @@ impl OpusBridge {
             }
         };
 
-        let total_samples = frames_per_channel * self.channels;
+        let end = frames_per_channel.saturating_sub(padding) * self.channels;
 
         // Handle pre-skip: discard the first `pre_skip` samples per channel.
         let start = if self.skipped < self.pre_skip {
             let remaining = (self.pre_skip - self.skipped) as usize;
             let skip_frames = remaining.min(frames_per_channel);
             self.skipped += skip_frames as u32;
-            skip_frames * self.channels
+            (skip_frames * self.channels).min(end)
         } else {
             0
         };
 
         if self.gain != 1.0 {
-            for sample in &mut self.pcm_buf[start..total_samples] {
+            for sample in &mut self.pcm_buf[start..end] {
                 *sample *= self.gain;
             }
         }
-        Ok(&self.pcm_buf[start..total_samples])
+        Ok(&self.pcm_buf[start..end])
     }
 
     /// Start decoding afresh after a seek. Landing `at_start`, the stream's
@@ -276,13 +284,19 @@ mod tests {
         let len = encoder.encode(&pcm, 960, &mut packet).unwrap();
         let packet = &packet[..len];
 
-        let frames = |bridge: &mut OpusBridge| bridge.decode_packet(packet).unwrap().len() / 2;
+        let frames = |bridge: &mut OpusBridge| bridge.decode(packet, 0).unwrap().len() / 2;
         assert_eq!(frames(&mut bridge), 960 - 312);
         assert_eq!(frames(&mut bridge), 960);
         bridge.reset(false);
         assert_eq!(frames(&mut bridge), 960);
         bridge.reset(true);
         assert_eq!(frames(&mut bridge), 960 - 312);
+
+        let last = bridge.decode(packet, 200).unwrap().len() / 2;
+        assert_eq!(last, 960 - 200, "the padding of the last packet is dropped");
+        bridge.reset(true);
+        let only = bridge.decode(packet, 800).unwrap().len();
+        assert_eq!(only, 0, "a packet with nothing but pre-skip and padding");
     }
 
     #[test]
