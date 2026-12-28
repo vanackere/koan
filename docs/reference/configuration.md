@@ -271,7 +271,7 @@ username = "admin"
 cache_limit = "50GB"             # max cache size, LRU eviction at startup and as downloads land, never of offlined downloads; "0" keeps only what plays next (default: unlimited)
 download_ahead = 3               # tracks past the playing one to fetch; 0 gives up gapless (default: 250; 4294967295 is the whole queue)
 cache_dir = "/custom/path"       # explicit cache dir (default: ~/.config/koan/cache)
-streaming_quality = "original"   # "original", "auto" (Opus on mobile data) or "opus" (default: original)
+streaming_quality = "original"   # "original", "auto" (Opus on metered networks) or "opus". Defaults to "auto" on Android and "original" elsewhere.
 opus_kbps = 160                  # bitrate of Opus copies, 32 to 256 (default: 160)
 opus_cache_limit = "2GB"         # separate Opus cache limit (default: 2,000,000,000 bytes)
 play_queue = false               # keep this device's queue on the server (default: false)
@@ -287,7 +287,7 @@ A server that links (a kōan server) tells the app when its library changes, so 
 
 `cache_limit` takes a size such as `"500MB"` or `"50GB"`; unset or empty is unlimited. `"0"` keeps only what the queue is about to play and what was offlined, deleting each track once it has played. `download_ahead` counts tracks past the playing one: `1` is the least that keeps playback gapless, and `0` fetches each track only when it starts. Both are Settings → Storage in the apps; see [Cache management](../recipes/cache-management.md).
 
-`streaming_quality` selects the format to request for tracks missing from this device. `"opus"` asks the server to encode Opus copies at `opus_kbps`. `"auto"` prefers Opus only on metered networks. Only Android detects metered networks.
+`streaming_quality` selects the format to request for tracks missing from this device. `"opus"` asks the server to encode Opus copies at `opus_kbps`. `"auto"` prefers Opus on metered networks. Only the Android app reports network metering to the player. While the phone is connected to Android Auto, the app reports every network as metered.
 
 kōan requests the original if the server cannot transcode or the original's known bitrate is at most 1.5 times `opus_kbps`. Offlining a track always fetches the original. Changing `opus_kbps` affects only new copies.
 

@@ -399,17 +399,27 @@ pub enum ReplayGainMode {
 }
 
 /// What to fetch from the server for a track that is about to play.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StreamingQuality {
     /// The file as the server has it.
-    #[default]
     Original,
     /// An Opus copy on metered networks such as mobile data, and the
     /// original on unmetered networks.
     Auto,
     /// An Opus copy on every network.
     Opus,
+}
+
+impl Default for StreamingQuality {
+    /// Only the Android app reports metered networks.
+    fn default() -> Self {
+        if cfg!(target_os = "android") {
+            Self::Auto
+        } else {
+            Self::Original
+        }
+    }
 }
 
 /// Default bitrate for Opus copies, in kbps.

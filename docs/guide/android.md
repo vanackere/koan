@@ -40,9 +40,10 @@ has its button: cancel, retry or remove. **Settings → Storage → Download
 ahead** sets how much of the queue is fetched before it is played, from the
 playing track alone to the whole queue.
 
-To use less mobile data, choose **Opus on mobile data** under Settings →
-Storage → **Streaming quality**. The app can then stream Opus copies of
-lossless tracks. See
+To save mobile data, the app prefers Opus copies on metered networks by
+default. While your phone is connected to Android Auto, the app treats
+every network as metered. To change the streaming format, go to
+Settings → Storage → **Streaming quality**. See
 [Cache management](../recipes/cache-management.md#opus-copies-on-mobile-data).
 
 ## Installing the APK

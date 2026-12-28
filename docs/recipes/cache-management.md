@@ -42,8 +42,8 @@ opus_cache_limit = "2GB"
 
 A lossless track uses about 30 MB. An Opus copy of the same track at 160 kbps uses about 5 MB. On Android, go to Settings → Storage → **Streaming quality** and choose one of these options.
 
-- **Original** (the default) requests the original file.
-- **Opus on mobile data** prefers Opus on metered networks and requests originals on unmetered networks.
+- **Original** requests the original file.
+- **Opus on mobile data** (the default) prefers Opus on metered networks and requests originals on unmetered networks. While your phone is connected to Android Auto, the app treats every network as metered, including the car's Wi-Fi.
 - **Always Opus** prefers Opus on every network.
 
 Choose **Opus bitrate** to set the quality of new copies. The server encodes them. Use a kōan server with transcoding enabled or another Subsonic server that offers `transcodeOffset`. Once kōan has checked the server's capabilities, it requests originals if the server does not list that extension.
@@ -54,7 +54,7 @@ An Opus copy never counts as a download. Offlining a track fetches the original.
 
 Changing networks leaves tracks already fetched or downloading in their current format. New requests follow the streaming setting.
 
-Other apps read these settings from the configuration file. They cannot detect metered networks, so `"auto"` requests originals.
+On other platforms, kōan reads these settings from the configuration file and defaults to `"original"`. The player receives no metering information on those platforms, so `"auto"` also requests originals.
 
 ## Offlined and cached
 
