@@ -26,6 +26,14 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.Koan">
 
+        <!-- Register kōan as an Android Auto media app and supply the icon the car displays. -->
+        <meta-data
+            android:name="com.google.android.gms.car.application"
+            android:resource="@xml/automotive_app_desc" />
+        <meta-data
+            android:name="androidx.car.app.TintableAttributionIcon"
+            android:resource="@drawable/ic_notification" />
+
         <!-- Settings → About → Send logs shares the log report through this. -->
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -69,6 +77,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="koan" android:host="join" />
             </intent-filter>
+            <!-- Some assistants send "Play … on kōan" directly to the activity.
+                 See `ui/settings/Links.kt`. -->
+            <intent-filter>
+                <action android:name="android.media.action.MEDIA_PLAY_FROM_SEARCH" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- EQ and convolution files shared to the app or opened with it: the
                  import Settings' file picker runs (see `ui/settings/Links.kt`). -->
             <intent-filter>
@@ -95,16 +109,20 @@
             </intent-filter>
         </activity>
 
-        <!-- Exported without a permission: Media3 controllers (the system's media
-             controls, Bluetooth, Android Auto, Wear) bind to it from other apps,
-             and MediaSessionService decides who may control it. -->
+        <!-- The service needs to accept connections from the system's media
+             controls, Bluetooth, Android Auto and Wear, so it is exported
+             without a permission. Media3 handles playback controls. Android
+             Auto discovers the library through the platform's browser action.
+             `LibraryCallback` decides which apps may browse. -->
         <service
             android:name=".playback.PlaybackService"
             android:exported="true"
             tools:ignore="ExportedService"
             android:foregroundServiceType="mediaPlayback">
             <intent-filter>
+                <action android:name="androidx.media3.session.MediaLibraryService" />
                 <action android:name="androidx.media3.session.MediaSessionService" />
+                <action android:name="android.media.browse.MediaBrowserService" />
             </intent-filter>
         </service>
     </application>

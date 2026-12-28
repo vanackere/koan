@@ -118,6 +118,42 @@ neither kind is found, and the permission can be granted later under the app's
 Nearby devices permission. A device added by address under Settings → Devices
 works where discovery cannot reach, across subnets or networks that block multicast.
 
+## In the car
+
+Open kōan in Android Auto beside your maps. The four tabs are **Recent**,
+**Playlists**, **Favourites** and **Library**.
+
+Under **Library**, browse **Albums** and **Artists**. Lists with more than
+100 entries are grouped by initial. **Recently Added** and **Downloaded**
+each show up to 100 records. Search finds artists, records and tracks, just
+as on the phone.
+
+Tap a record or playlist to start playback. Open the queue beside Now Playing
+to choose another track.
+
+You can also ask for an artist, record, track, playlist or genre. Try
+“Play Hopes and Fears by Keane on kōan.” If you ask for a track, playback
+continues with the following tracks on the record. When the assistant
+recognises a genre, kōan picks up to 100 tracks from that genre at random.
+
+Ask the assistant to play some music to resume your queue. If you're
+controlling another device, kōan resumes that device's queue. If the queue
+is empty, kōan picks up to 100 tracks at random from your phone's library.
+Another device can play only tracks available on your shared server.
+
+Android Auto normally hides apps installed from untrusted sources. If you
+installed kōan from an APK and it doesn't appear in Android Auto:
+
+1. Open Android Auto settings on your phone.
+2. Tap **Version** to expand the version and permission information.
+3. Tap **Version and permission info** ten times, then tap **OK** to enable
+   developer mode.
+4. Open **Developer settings** from the ⋮ menu and enable **Unknown sources**.
+5. If kōan still doesn't appear, select it under **Customize launcher**.
+
+Only apps Android trusts to control media and verified Android Auto and
+Android Automotive OS controllers can browse your library.
+
 ## EQ
 
 Settings → EQ edits the EQ of any device, the phone or one it controls, as the

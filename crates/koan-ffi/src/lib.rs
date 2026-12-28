@@ -34,15 +34,15 @@ use koan_runtime::{
     DspMixSource, DspOutputState, DspOverview, DspPoint, DspProfileDetail, DspProfileSummary,
     DspResponse, DspRole, DspSavedCopy, DspStarter, DspTargetName, DspTargetOption, DspTargets,
     DspTuningEntry, EntryStatus, FuzzyMatch, Gathered, HeldInfo, ImportSummary, InfoField, Invite,
-    InviteTo, KoanError, LibraryFolder, LyricLine, Lyrics, Metamuse, MixerEncoding, MixerFormat,
-    MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying, OrganizeEntry,
+    InviteTo, KoanError, LibraryFolder, LibraryPick, LyricLine, Lyrics, Metamuse, MixerEncoding,
+    MixerFormat, MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying, OrganizeEntry,
     OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait, OutputsInfo,
     OwedDownloads, PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome,
     PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem,
     QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput,
     RepeatMode, Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection,
     SearchKind, ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share,
-    ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, SquigHit, Stars,
+    ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, Spoken, SquigHit, Stars,
     StateSlice, Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary, TailscaleStatus,
     TopShelf, TopShelfRecord, Track, TrackBrowseSort, TrackDetails, TrackListing, TrackSet,
     TrackSource, Transfer, TransferFigure, TransferState, TxtEntry, VizLevels,
@@ -804,6 +804,32 @@ impl KoanEngine {
         self.0.clone().play_uids(uids, start_at).await
     }
 
+    /// Replace the queue with the selected tracks and start playback
+    /// `position_ms` into the first of them to play.
+    /// Return the new queue item IDs. Return `NotFound` if the selection
+    /// has left the library or yields no tracks.
+    pub async fn play_pick(
+        self: Arc<Self>,
+        pick: LibraryPick,
+        position_ms: u64,
+    ) -> Result<Vec<String>, KoanError> {
+        self.0.clone().play_pick(pick, position_ms).await
+    }
+
+    /// Play the artist, record, playlist, track or genre that matches a voice
+    /// request. A track starts playback at its position on the record, or
+    /// plays alone if the record is unavailable. A genre selects up to 100
+    /// tracks at random.
+    ///
+    /// An empty request resumes the queue on the device being controlled.
+    /// If that queue is empty, the engine picks up to 100 random tracks
+    /// from this device's library. Return the new queue item IDs, or an
+    /// empty list on resume.
+    /// Fail with `NotFound` if the selection yields no tracks.
+    pub async fn play_spoken(self: Arc<Self>, spoken: Spoken) -> Result<Vec<String>, KoanError> {
+        self.0.clone().play_spoken(spoken).await
+    }
+
     /// Insert after an existing item — what a drop between two rows means.
     pub async fn insert_after(
         self: Arc<Self>,
@@ -1297,6 +1323,20 @@ impl KoanEngine {
     /// bare row id may by now be another record's.
     pub async fn album_for_uid(self: Arc<Self>, uid: String) -> Result<Option<i64>, KoanError> {
         self.0.clone().album_for_uid(uid).await
+    }
+
+    /// Return the artist's row ID for `uid`, or `None` if the artist is gone.
+    pub async fn artist_for_uid(self: Arc<Self>, uid: String) -> Result<Option<i64>, KoanError> {
+        self.0.clone().artist_for_uid(uid).await
+    }
+
+    /// The uid of each record, artist and playlist in `sources`, in order.
+    /// `None` for a row that has no uid and for `TrackSet::Tracks`.
+    pub async fn uids_of(
+        self: Arc<Self>,
+        sources: Vec<TrackSet>,
+    ) -> Result<Vec<Option<String>>, KoanError> {
+        self.0.clone().uids_of(sources).await
     }
 
     /// Turn offline mode on or off by hand: the library narrows to what can
@@ -3141,18 +3181,19 @@ mod serve {
         DspOverview, DspPoint, DspProfileDetail, DspProfileSummary, DspResponse, DspRole,
         DspSavedCopy, DspStarter, DspTargetName, DspTargetOption, DspTargets, DspTuningEntry,
         EntryStatus, FuzzyMatch, Gathered, HeldInfo, ImportSummary, InfoField, Invite, InviteTo,
-        KoanError, LibraryFolder, LyricLine, Lyrics, Metamuse, MixerEncoding, MixerFormat,
-        MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying, OrganizeEntry,
-        OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait, OutputsInfo,
-        PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome, PlayHistoryEntry,
-        PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem, QueueLock,
-        RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput, RepeatMode,
-        Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection, SearchKind,
-        ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share, ShareStatus,
-        Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, SquigHit, Stars, StateSlice,
-        Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary, TailscaleStatus, TopShelf,
-        TopShelfRecord, Track, TrackBrowseSort, TrackDetails, TrackListing, TrackSet, TrackSource,
-        Transfer, TransferFigure, TransferState, TxtEntry, VizLevels,
+        KoanError, LibraryFolder, LibraryPick, LyricLine, Lyrics, Metamuse, MixerEncoding,
+        MixerFormat, MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying,
+        OrganizeEntry, OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait,
+        OutputsInfo, PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome,
+        PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem,
+        QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput,
+        RepeatMode, Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection,
+        SearchKind, ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share,
+        ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, Spoken, SquigHit,
+        Stars, StateSlice, Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary,
+        TailscaleStatus, TopShelf, TopShelfRecord, Track, TrackBrowseSort, TrackDetails,
+        TrackListing, TrackSet, TrackSource, Transfer, TransferFigure, TransferState, TxtEntry,
+        VizLevels,
     };
 
     /// Where the library is being served, while it is.
@@ -3320,18 +3361,19 @@ mod state {
         DspOverview, DspPoint, DspProfileDetail, DspProfileSummary, DspResponse, DspRole,
         DspSavedCopy, DspStarter, DspTargetName, DspTargetOption, DspTargets, DspTuningEntry,
         EntryStatus, FuzzyMatch, Gathered, HeldInfo, ImportSummary, InfoField, Invite, InviteTo,
-        KoanError, LibraryFolder, LyricLine, Lyrics, Metamuse, MixerEncoding, MixerFormat,
-        MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying, OrganizeEntry,
-        OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait, OutputsInfo,
-        PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome, PlayHistoryEntry,
-        PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem, QueueLock,
-        RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput, RepeatMode,
-        Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection, SearchKind,
-        ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share, ShareStatus,
-        Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, SquigHit, Stars, StateSlice,
-        Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary, TailscaleStatus, TopShelf,
-        TopShelfRecord, Track, TrackBrowseSort, TrackDetails, TrackListing, TrackSet, TrackSource,
-        Transfer, TransferFigure, TransferState, TxtEntry, VizLevels,
+        KoanError, LibraryFolder, LibraryPick, LyricLine, Lyrics, Metamuse, MixerEncoding,
+        MixerFormat, MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying,
+        OrganizeEntry, OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait,
+        OutputsInfo, PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome,
+        PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem,
+        QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput,
+        RepeatMode, Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection,
+        SearchKind, ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share,
+        ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, Spoken, SquigHit,
+        Stars, StateSlice, Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary,
+        TailscaleStatus, TopShelf, TopShelfRecord, Track, TrackBrowseSort, TrackDetails,
+        TrackListing, TrackSet, TrackSource, Transfer, TransferFigure, TransferState, TxtEntry,
+        VizLevels,
     };
 
     /// One slice of engine state, whole.
@@ -3495,18 +3537,19 @@ mod types {
         DspOverview, DspPoint, DspProfileDetail, DspProfileSummary, DspResponse, DspRole,
         DspSavedCopy, DspStarter, DspTargetName, DspTargetOption, DspTargets, DspTuningEntry,
         EntryStatus, FuzzyMatch, Gathered, HeldInfo, ImportSummary, InfoField, Invite, InviteTo,
-        KoanError, LibraryFolder, LyricLine, Lyrics, Metamuse, MixerEncoding, MixerFormat,
-        MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying, OrganizeEntry,
-        OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait, OutputsInfo,
-        OwedDownloads, PairingCode, PairingInfo, PairingLink, Picture, Placement, PlanOutcome,
-        PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode, QueueItem,
-        QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo, RendererOutput,
-        RepeatMode, Review, RunRole, SavedMarks, SavedShare, ScanSummary, ScrobblingConnection,
-        SearchKind, ServerAccount, ServerExtension, ServerQueue, ServerStanding, Settings, Share,
-        ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState, SleepTimer, SquigHit, Stars,
-        StateSlice, Stats, StreamFormat, SyncPhase, SyncProgress, SyncSummary, TailscaleStatus,
-        TopShelf, TopShelfRecord, Track, TrackBrowseSort, TrackDetails, TrackListing, TrackSet,
-        TrackSource, Transfer, TransferFigure, TransferState, TxtEntry, VizLevels, WaitingDownload,
+        KoanError, LibraryFolder, LibraryPick, LyricLine, Lyrics, Metamuse, MixerEncoding,
+        MixerFormat, MoveResult, NearbyServer, NewApiKey, NewAppPassword, NowPlaying,
+        OrganizeEntry, OrganizePattern, OrganizePlan, OutputChoice, OutputInfo, OutputWait,
+        OutputsInfo, OwedDownloads, PairingCode, PairingInfo, PairingLink, Picture, Placement,
+        PlanOutcome, PlayHistoryEntry, PlayState, Playlist, PlaylistEntry, PlaylistExport, QrCode,
+        QueueItem, QueueLock, RebuildSummary, RecentlyPlayed, ReleaseSection, RendererInfo,
+        RendererOutput, RepeatMode, Review, RunRole, SavedMarks, SavedShare, ScanSummary,
+        ScrobblingConnection, SearchKind, ServerAccount, ServerExtension, ServerQueue,
+        ServerStanding, Settings, Share, ShareStatus, Sharing, ShelfKind, ShelfSummary, SleepState,
+        SleepTimer, Spoken, SquigHit, Stars, StateSlice, Stats, StreamFormat, SyncPhase,
+        SyncProgress, SyncSummary, TailscaleStatus, TopShelf, TopShelfRecord, Track,
+        TrackBrowseSort, TrackDetails, TrackListing, TrackSet, TrackSource, Transfer,
+        TransferFigure, TransferState, TxtEntry, VizLevels, WaitingDownload,
     };
 
     #[uniffi::remote(Enum)]
@@ -5630,6 +5673,43 @@ mod types {
         Album { id: i64 },
         Artist { id: i64 },
         Playlist { id: i64 },
+    }
+
+    /// The spoken words and any track title, record, artist, playlist or
+    /// genre the assistant recognised. All fields are optional. An empty
+    /// request means "play some music".
+    #[uniffi::remote(Record)]
+    pub struct Spoken {
+        pub query: Option<String>,
+        pub title: Option<String>,
+        pub album: Option<String>,
+        pub artist: Option<String>,
+        pub playlist: Option<String>,
+        pub genre: Option<String>,
+    }
+
+    /// A library selection that a client such as Android Auto can keep across
+    /// syncs. Each selection uses a UID because a sync can reassign a row ID.
+    ///
+    /// For a track, queue the first `listed` tracks from `shelf` and start
+    /// at the selected track. Play the track alone if `shelf` is `None` or
+    /// the selection falls outside those tracks.
+    #[uniffi::remote(Enum)]
+    pub enum LibraryPick {
+        Album {
+            uid: String,
+        },
+        Artist {
+            uid: String,
+        },
+        Playlist {
+            uid: String,
+        },
+        Track {
+            uid: String,
+            shelf: Option<ShelfKind>,
+            listed: u32,
+        },
     }
 
     /// Where in the queue tracks go. `Next` and `AppendAndPlay` are read against

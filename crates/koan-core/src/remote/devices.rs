@@ -2164,6 +2164,17 @@ pub fn target_playhead() -> Option<(u64, bool)> {
     })
 }
 
+/// Whether the target last reported an empty queue. False when no other device
+/// is the target or the target has reported nothing.
+pub fn target_is_empty() -> bool {
+    with(|s| {
+        s.target
+            .as_ref()
+            .and_then(|t| reported(s, &t.id))
+            .is_some_and(|(state, _)| state.queue.is_empty() && state.title.is_none())
+    })
+}
+
 /// What `id` last reported and when it was heard: the network's report when
 /// there is one, as `list` prefers it.
 fn reported<'s>(s: &'s Store, id: &str) -> Option<(&'s LinkState, Instant)> {

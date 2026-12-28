@@ -1,6 +1,8 @@
 package cc.blit.koan.ui.settings
 
+import android.app.SearchManager
 import android.content.Intent
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
@@ -12,14 +14,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.util.Consumer
+import cc.blit.koan.KoanApp
+import cc.blit.koan.playback.CarLibrary
 import kotlinx.coroutines.launch
 
 /**
- * What the app was opened with or handed while open. Invite and pairing
- * links (`koan.rocks/join/`, `koan.rocks/pair/`, `koan://join`) go to the
- * account, as does an invite shared as text. EQ files shared or opened with
- * the app, and other shared text, go to the import Settings' file picker
- * runs. The manifest's intent filters decide what arrives.
+ * The manifest's intent filters determine what the app receives at launch
+ * and while open. The account handles invite and pairing links
+ * (`koan.rocks/join/`, `koan.rocks/pair/`, `koan://join`) and invites
+ * shared as text. EQ files and other shared text use the same import as
+ * the file picker in Settings. The engine handles assistant playback requests.
  */
 @Composable
 fun OpenedLinks(account: AccountModel, dsp: DspModel) {
@@ -31,6 +35,10 @@ fun OpenedLinks(account: AccountModel, dsp: DspModel) {
         when {
             files.isNotEmpty() -> scope.launch { dsp.importPaths(copyIn(activity, files)) }
             text != null -> scope.launch { account.parseInvite(text)?.let(account::offer) ?: dsp.importText(text) }
+            intent.action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH -> {
+                val asked = CarLibrary.spoken(intent.getStringExtra(SearchManager.QUERY), intent.extras)
+                (activity.application as KoanApp).mirror.launch { playSpoken(asked) }
+            }
             intent.action == Intent.ACTION_VIEW -> intent.data?.let(account::open)
         }
     }

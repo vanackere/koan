@@ -36,7 +36,7 @@ Under `app/src/main/kotlin/cc/blit/koan/`:
 |---|---|
 | `KoanApp`, `MainActivity` | The process: config directory, the one engine, Coil's loader, the playback service connection |
 | `engine/` | `EngineMirror`, the engine's state slices as `StateFlow`s; `PlayerModel`, the commands |
-| `playback/` | The Media3 session, background playback, audio focus, routes |
+| `playback/` | The Media3 session, background playback, audio focus, audio routes and Android Auto's library browser (`CarLibrary`) |
 | `art/` | Covers for Coil: `AsyncImage(model = Art.album(id), …)` |
 | `ui/` | `AppShell` (sign-in, tabs, mini player, Now Playing over the tabs) and small shared pieces |
 | `ui/navigation/` | `Tab`, `Navigator` and `LocalNavigator` |

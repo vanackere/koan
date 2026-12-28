@@ -714,6 +714,8 @@ pub struct RandomFilter<'a> {
     pub year_to: Option<i32>,
     /// Track ids never drawn.
     pub exclude: &'a [i64],
+    /// Only tracks that can play without the server.
+    pub on_device: bool,
 }
 
 /// `count` random tracks matching `filter`.
@@ -755,6 +757,9 @@ pub fn random_tracks_where(
     if !filter.exclude.is_empty() {
         wheres.push("r.id NOT IN (SELECT value FROM json_each(?))".into());
         params.push(Box::new(super::json_list(filter.exclude)));
+    }
+    if filter.on_device {
+        wheres.push(super::albums::playable_here("r"));
     }
     params.push(Box::new(count));
     let draw = if wheres.is_empty() {

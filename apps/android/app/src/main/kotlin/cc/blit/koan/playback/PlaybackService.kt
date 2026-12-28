@@ -17,8 +17,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.CacheBitmapLoader
 import androidx.media3.session.CommandButton
 import androidx.media3.session.DefaultMediaNotificationProvider
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import cc.blit.koan.KoanApp
 import cc.blit.koan.MainActivity
 import cc.blit.koan.R
@@ -26,6 +26,7 @@ import cc.blit.koan.engine.attempt
 import cc.blit.koan.ffi.KoanEngine
 import cc.blit.koan.ffi.PlayState
 import cc.blit.koan.ffi.RepeatMode
+import cc.blit.koan.ffi.nameInitial
 import cc.blit.koan.ui.nowplaying.nextRepeat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,8 +40,9 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * Keeps playback alive in the background and shows it to the system: the
- * media notification, the lock screen, headsets and cars.
+ * Keeps playback running in the background and connects the engine to the
+ * media notification, lock screen, headsets and cars. Android Auto browses
+ * the library through `CarLibrary`.
  *
  * Media3 makes this a foreground service while `KoanPlayer` reports playing.
  * The service also does what an output owned outside Media3 must do for
@@ -49,9 +51,9 @@ import kotlinx.coroutines.launch
  * stream does not follow the device it was opened on to the next one.
  */
 @OptIn(UnstableApi::class)
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private lateinit var session: MediaSession
+    private lateinit var session: MediaLibrarySession
     private lateinit var audio: AudioManager
     private val engine get() = (application as KoanApp).mirror
 
@@ -100,10 +102,17 @@ class PlaybackService : MediaSessionService() {
         setMediaNotificationProvider(
             DefaultMediaNotificationProvider.Builder(this).build().apply { setSmallIcon(R.drawable.ic_notification) },
         )
-        session = MediaSession.Builder(this, KoanPlayer(engine, scope, ArtProvider.authority(this)))
+        val library = CarLibrary(packageName, ArtProvider.authority(this), ::nameInitial)
+        val callback = LibraryCallback(engine, scope, library)
+        session = MediaLibrarySession.Builder(
+            this,
+            KoanPlayer(engine, scope, library.artAuthority) { item, positionMs -> library.play(this, item, positionMs) },
+            callback,
+        )
             .setSessionActivity(open)
             .setBitmapLoader(CacheBitmapLoader(ArtBitmapLoader(this, scope)))
             .build()
+        callback.follow(session)
         ContextCompat.registerReceiver(
             this,
             noisy,

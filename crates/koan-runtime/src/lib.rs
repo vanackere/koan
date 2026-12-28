@@ -48,6 +48,9 @@ use koan_core::db::queries::RECENT_LIMIT;
 /// How many records each Top Shelf section holds.
 const TOP_SHELF_LIMIT: u32 = 12;
 
+/// Maximum number of random tracks for a genre request or "play some music".
+const SPOKEN_AT_RANDOM: u32 = 100;
+
 mod offload;
 mod queue_slice;
 mod serve;
@@ -55,6 +58,7 @@ pub use serve::{InviteTo, ShareStatus, Sharing, TailscaleStatus};
 mod server_queue;
 mod state;
 mod types;
+pub use koan_core::helpers::Spoken;
 pub use koan_core::player::{NOT_HERE, NOTHING_HERE};
 pub use state::*;
 pub use types::*;
@@ -1686,6 +1690,163 @@ impl KoanEngine {
         })
     }
 
+    /// Replace the queue with the selected tracks and start playback
+    /// `position_ms` into the first of them to play.
+    /// Resolve the UID and read the shelf on the command lane so later
+    /// commands cannot overtake the selection. Return `NotFound` if the
+    /// selection has left the library or yields no tracks.
+    pub fn play_pick(
+        self: Arc<Self>,
+        pick: LibraryPick,
+        position_ms: u64,
+    ) -> impl Future<Output = Result<Vec<String>, KoanError>> + Send + 'static {
+        use koan_core::shelves;
+        use queries::UidKind;
+        offload::sequenced(move || {
+            let db = self.db()?;
+            let gone = || KoanError::NotFound {
+                message: "that is no longer in the library".into(),
+            };
+            let row = |kind: UidKind, uid: &str| {
+                queries::id_for_uid(&db.conn, kind, uid)
+                    .map_err(db_err)?
+                    .ok_or_else(gone)
+            };
+            let whole = |source: TrackSet| self.resolve_sources(&db, &[source]);
+            let (track_ids, start) = match &pick {
+                LibraryPick::Album { uid } => {
+                    let id = row(UidKind::Album, uid)?;
+                    (whole(TrackSet::Album { id })?, 0)
+                }
+                LibraryPick::Artist { uid } => {
+                    let id = row(UidKind::Artist, uid)?;
+                    (whole(TrackSet::Artist { id })?, 0)
+                }
+                LibraryPick::Playlist { uid } => {
+                    let id = row(UidKind::Playlist, uid)?;
+                    (whole(TrackSet::Playlist { id })?, 0)
+                }
+                LibraryPick::Track { uid, shelf, listed } => {
+                    let id = row(UidKind::Track, uid)?;
+                    let rows = match shelf {
+                        Some(kind) => {
+                            let (user, now) = (queries::LOCAL_USER, shelves::now());
+                            shelves::tracks_of(
+                                &db.conn,
+                                shelf_of(kind),
+                                user,
+                                now,
+                                offline(),
+                                *listed,
+                            )
+                            .map_err(db_err)?
+                            .preview
+                        }
+                        None => Vec::new(),
+                    };
+                    let ids: Vec<i64> = rows.iter().map(|t| t.id).collect();
+                    match ids.iter().position(|t| *t == id) {
+                        Some(at) => (ids, at),
+                        None => (vec![id], 0),
+                    }
+                }
+            };
+            let queued = self.replace(&db, &track_ids, start, position_ms, QueueMode::InOrder)?;
+            if queued.is_empty() {
+                return Err(KoanError::NotFound {
+                    message: "nothing there can be played".into(),
+                });
+            }
+            Ok(queued)
+        })
+    }
+
+    /// Play the selection that `koan_core::helpers::hear` finds for a voice
+    /// request. An artist, record or playlist replaces the queue. A track
+    /// starts playback at its position on the record, or plays alone if the
+    /// record is unavailable. A genre selects up to 100 tracks at random.
+    ///
+    /// An empty request resumes the queue on the device being controlled.
+    /// If that queue is empty, the engine picks up to 100 random tracks
+    /// from this device's library. Return the new queue item IDs, or an
+    /// empty list on resume.
+    pub fn play_spoken(
+        self: Arc<Self>,
+        spoken: Spoken,
+    ) -> impl Future<Output = Result<Vec<String>, KoanError>> + Send + 'static {
+        use koan_core::helpers::{Heard, genre_tracks, hear};
+        offload::sequenced(move || {
+            let db = self.db()?;
+            let (mut track_ids, mut start) = (Vec::new(), 0);
+            if spoken.is_empty() {
+                // Wait for the local player to apply earlier queue commands,
+                // including the session restore, before checking the queue.
+                let applied = self.applied(server_queue::LANDED);
+                let empty = match koan_core::remote::devices::target() {
+                    Some(_) => koan_core::remote::devices::target_is_empty(),
+                    None => applied && self.state.is_empty(),
+                };
+                if !empty {
+                    self.send(PlayerCommand::Resume)?;
+                    return Ok(Vec::new());
+                }
+                let playable = queries::RandomFilter {
+                    on_device: offline(),
+                    ..Default::default()
+                };
+                let any = queries::random_tracks_where(&db.conn, SPOKEN_AT_RANDOM, &playable);
+                track_ids.extend(any.map_err(db_err)?.into_iter().map(|t| t.id));
+            } else {
+                let now = koan_core::shelves::now();
+                let heard =
+                    hear(&db.conn, &spoken, queries::LOCAL_USER, now, offline()).map_err(db_err)?;
+                track_ids = match heard {
+                    None => Vec::new(),
+                    Some(Heard::Playlist(id)) => {
+                        self.resolve_sources(&db, &[TrackSet::Playlist { id }])?
+                    }
+                    Some(Heard::Artist(id)) => {
+                        self.resolve_sources(&db, &[TrackSet::Artist { id }])?
+                    }
+                    Some(Heard::Album(id)) => {
+                        self.resolve_sources(&db, &[TrackSet::Album { id }])?
+                    }
+                    Some(Heard::Track { id, album }) => {
+                        let record = match album {
+                            Some(id) => self.resolve_sources(&db, &[TrackSet::Album { id }])?,
+                            None => Vec::new(),
+                        };
+                        match record.iter().position(|t| *t == id) {
+                            Some(at) => {
+                                start = at as u32;
+                                record
+                            }
+                            None => vec![id],
+                        }
+                    }
+                    Some(Heard::Genre(genre)) => {
+                        genre_tracks(&db.conn, &genre, SPOKEN_AT_RANDOM, offline())
+                            .map_err(db_err)?
+                    }
+                };
+            }
+            let placement = Placement::Replace {
+                start_at: Some(start),
+                shuffled: false,
+            };
+            let queued = self.place(&db, &track_ids, placement)?;
+            if queued.is_empty() {
+                return Err(KoanError::NotFound {
+                    message: match spoken.words() {
+                        words if words.is_empty() => "nothing there can be played".into(),
+                        words => format!("nothing in the library matches “{words}”"),
+                    },
+                });
+            }
+            Ok(queued)
+        })
+    }
+
     /// Insert after an existing item — what a drop between two rows means.
     pub fn insert_after(
         self: Arc<Self>,
@@ -2639,6 +2800,55 @@ impl KoanEngine {
     pub async fn album_for_uid(self: Arc<Self>, uid: String) -> Result<Option<i64>, KoanError> {
         offload::offload(move || {
             queries::id_for_uid(&self.db()?.conn, queries::UidKind::Album, &uid).map_err(db_err)
+        })
+        .await
+    }
+
+    /// Return the artist's row ID for `uid`, or `None` if the artist is gone.
+    pub async fn artist_for_uid(self: Arc<Self>, uid: String) -> Result<Option<i64>, KoanError> {
+        offload::offload(move || {
+            queries::id_for_uid(&self.db()?.conn, queries::UidKind::Artist, &uid).map_err(db_err)
+        })
+        .await
+    }
+
+    /// The uid of each record, artist and playlist in `sources`, in order.
+    /// `None` for a row that has no uid and for `TrackSet::Tracks`.
+    pub async fn uids_of(
+        self: Arc<Self>,
+        sources: Vec<TrackSet>,
+    ) -> Result<Vec<Option<String>>, KoanError> {
+        offload::offload(move || {
+            let db = self.db()?;
+            let named = |source: &TrackSet| match source {
+                TrackSet::Album { id } => Some((queries::UidKind::Album, *id)),
+                TrackSet::Artist { id } => Some((queries::UidKind::Artist, *id)),
+                TrackSet::Playlist { id } => Some((queries::UidKind::Playlist, *id)),
+                TrackSet::Tracks { .. } => None,
+            };
+            let mut uids = vec![None; sources.len()];
+            for kind in [
+                queries::UidKind::Album,
+                queries::UidKind::Artist,
+                queries::UidKind::Playlist,
+            ] {
+                let rows: Vec<(usize, i64)> = sources
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(at, s)| {
+                        named(s).filter(|(k, _)| *k == kind).map(|(_, id)| (at, id))
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    continue;
+                }
+                let found = queries::uids_for(&db.conn, kind, rows.iter().map(|(_, id)| *id))
+                    .map_err(db_err)?;
+                for (at, id) in rows {
+                    uids[at] = found.get(&id).cloned();
+                }
+            }
+            Ok(uids)
         })
         .await
     }
@@ -7793,6 +8003,14 @@ impl KoanEngine {
         placement: Placement,
     ) -> Result<Vec<String>, KoanError> {
         let after = match &placement {
+            Placement::Replace { start_at, shuffled } => {
+                let mode = if *shuffled {
+                    QueueMode::Shuffled
+                } else {
+                    QueueMode::InOrder
+                };
+                return self.replace(db, track_ids, start_at.unwrap_or(0) as usize, 0, mode);
+            }
             Placement::After { queue_item_id } => Some(parse_qid(queue_item_id)?),
             _ => None,
         };
@@ -7802,20 +8020,7 @@ impl KoanEngine {
         }
         let ids: Vec<String> = items.iter().map(|i| i.id.0.to_string()).collect();
         match placement {
-            Placement::Replace { start_at, shuffled } => {
-                let start = start_in_found(track_ids, &items, start_at.unwrap_or(0) as usize);
-                self.send(PlayerCommand::ReplacePlaylist {
-                    items,
-                    start,
-                    position_ms: 0,
-                    play: true,
-                    mode: if shuffled {
-                        QueueMode::Shuffled
-                    } else {
-                        QueueMode::InOrder
-                    },
-                })?;
-            }
+            Placement::Replace { .. } => unreachable!("returned above"),
             Placement::Append => {
                 let first = items[0].id;
                 let was_stopped = self.state.is_idle();
@@ -7832,6 +8037,33 @@ impl KoanEngine {
                 after: after.expect("parsed above"),
             })?,
         }
+        Ok(ids)
+    }
+
+    /// Replace the queue and play from the track at `start`, `position_ms`
+    /// into it. Returns the new queue item IDs. With no playable track, leaves
+    /// the queue as it was and returns none.
+    fn replace(
+        &self,
+        db: &Database,
+        track_ids: &[i64],
+        start: usize,
+        position_ms: u64,
+        mode: QueueMode,
+    ) -> Result<Vec<String>, KoanError> {
+        let items = self.build_items(db, track_ids);
+        if items.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids = items.iter().map(|i| i.id.0.to_string()).collect();
+        let start = start_in_found(track_ids, &items, start);
+        self.send(PlayerCommand::ReplacePlaylist {
+            items,
+            start,
+            position_ms,
+            play: true,
+            mode,
+        })?;
         Ok(ids)
     }
 
@@ -9197,6 +9429,17 @@ fn dsp_error(e: koan_core::audio::dsp::import::ImportError) -> KoanError {
     }
 }
 
+fn shelf_of(kind: &ShelfKind) -> koan_core::shelves::Shelf<'_> {
+    use koan_core::shelves::Shelf;
+    match kind {
+        ShelfKind::Favourites => Shelf::Favourites,
+        ShelfKind::Recent => Shelf::Recent,
+        ShelfKind::Search { query } => Shelf::Search(query),
+        ShelfKind::Downloaded => Shelf::Downloaded,
+        ShelfKind::Saved => Shelf::Saved,
+    }
+}
+
 /// A shelf's summary, `sizes` deep: what `shelf_summary` and
 /// `shelf_summary_sized` share. The three kinds are read at once, each on a
 /// pooled connection of its own, so the answer takes as long as the slowest
@@ -9206,22 +9449,13 @@ async fn shelf_summary_of(
     shelf: ShelfKind,
     sizes: koan_core::shelves::Sizes,
 ) -> Result<ShelfSummary, KoanError> {
-    use koan_core::shelves::{self, Shelf};
-    fn of(kind: &ShelfKind) -> Shelf<'_> {
-        match kind {
-            ShelfKind::Favourites => Shelf::Favourites,
-            ShelfKind::Recent => Shelf::Recent,
-            ShelfKind::Search { query } => Shelf::Search(query),
-            ShelfKind::Downloaded => Shelf::Downloaded,
-            ShelfKind::Saved => Shelf::Saved,
-        }
-    }
+    use koan_core::shelves;
     let (user, now, here) = (queries::LOCAL_USER, shelves::now(), offline());
     let artists = offload::offload({
         let (engine, shelf) = (engine.clone(), shelf.clone());
         move || {
             let db = engine.db()?;
-            let s = shelves::artists_of(&db.conn, of(&shelf), user, now, here, sizes.artists)
+            let s = shelves::artists_of(&db.conn, shelf_of(&shelf), user, now, here, sizes.artists)
                 .map_err(db_err)?;
             Ok::<_, KoanError>((
                 s.preview.into_iter().map(Artist::from).collect::<Vec<_>>(),
@@ -9233,14 +9467,14 @@ async fn shelf_summary_of(
         let (engine, shelf) = (engine.clone(), shelf.clone());
         move || {
             let db = engine.db()?;
-            let s = shelves::albums_of(&db.conn, of(&shelf), user, now, here, sizes.albums)
+            let s = shelves::albums_of(&db.conn, shelf_of(&shelf), user, now, here, sizes.albums)
                 .map_err(db_err)?;
             Ok::<_, KoanError>((decorate_albums(&db, s.preview), s.total))
         }
     });
     let tracks = offload::offload(move || {
         let db = engine.db()?;
-        let s = shelves::tracks_of(&db.conn, of(&shelf), user, now, here, sizes.tracks)
+        let s = shelves::tracks_of(&db.conn, shelf_of(&shelf), user, now, here, sizes.tracks)
             .map_err(db_err)?;
         Ok::<_, KoanError>((engine.decorate(&db, s.preview), s.total))
     });

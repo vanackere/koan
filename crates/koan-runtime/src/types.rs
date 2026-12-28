@@ -386,6 +386,29 @@ pub enum ShelfKind {
     Saved,
 }
 
+/// A library selection that a client such as Android Auto can keep across
+/// syncs. Each selection uses a UID because a sync can reassign a row ID.
+#[derive(Debug, Clone)]
+pub enum LibraryPick {
+    Album {
+        uid: String,
+    },
+    Artist {
+        uid: String,
+    },
+    Playlist {
+        uid: String,
+    },
+    /// Queue the first `listed` tracks from `shelf` and start at the selected
+    /// track. Play the track alone if `shelf` is `None` or the selection
+    /// falls outside those tracks.
+    Track {
+        uid: String,
+        shelf: Option<ShelfKind>,
+        listed: u32,
+    },
+}
+
 /// The first few of each kind on a shelf, and how many there are in all.
 #[derive(Debug, Clone)]
 pub struct ShelfSummary {
